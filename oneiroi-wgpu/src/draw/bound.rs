@@ -1,6 +1,6 @@
 //! Keeping bind groups from frame to frame, and what is bound in them.
 
-use oneiroi_core::store::{Handle, MOST_BOUND_WORDS};
+use oneiroi_core::store::{Location, MOST_BOUND_WORDS};
 
 use super::uniforms::BufferRange;
 
@@ -38,19 +38,19 @@ impl<K: PartialEq> Bound<K> {
 /// What offsets of bindings are multiples of on every device, in bytes.
 const ALIGNMENT: u64 = 256;
 
-/// What to bind to read `handle` in the buffer of its page, and the word it starts
+/// What to bind to read `location` in the buffer of its page, and the word it starts
 /// at there: all of the page, so that whatever else is in it can be read with the same
 /// binding, unless it is too large for that.
-pub(super) fn bound(page: &wgpu::Buffer, handle: Handle) -> (BufferRange, u32) {
+pub(super) fn bound(page: &wgpu::Buffer, location: Location) -> (BufferRange, u32) {
     if page.size() <= u64::from(MOST_BOUND_WORDS) * 4 {
-        return (BufferRange::whole(page), handle.offset);
+        return (BufferRange::whole(page), location.offset);
     }
-    let start = u64::from(handle.offset) * 4;
+    let start = u64::from(location.offset) * 4;
     let before = start % ALIGNMENT;
     let range = BufferRange {
         buffer: page.clone(),
         offset: start - before,
-        size: wgpu::BufferSize::new(before + u64::from(handle.len) * 4),
+        size: wgpu::BufferSize::new(before + u64::from(location.len) * 4),
     };
     (range, (before / 4) as u32)
 }

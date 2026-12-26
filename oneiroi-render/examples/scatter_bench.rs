@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use glam::{Affine3A, Vec3};
 use oneiroi_core::{
     node::{Drawable, NodeRegistry, PatchDetail},
-    store::Handle,
+    store::Location,
     types::DataType,
 };
 use oneiroi_nodes::{
@@ -393,17 +393,17 @@ impl Meadow {
         let instances = registry
             .drawable(&scattered_type::<Plane, Sphere>())
             .unwrap();
-        let handle = |len| Handle {
+        let location = |len| Location {
             page: 0,
             offset: 0,
             len,
         };
         let scattered = Scattered {
             source,
-            elements: (&self.elements, handle(self.elements_len)),
+            elements: (&self.elements, location(self.elements_len)),
             shape: CopiedShape {
-                elements: (&self.shape, handle(self.shape_len)),
-                groups: (&self.offsets, handle(2)),
+                elements: (&self.shape, location(self.shape_len)),
+                groups: (&self.offsets, location(2)),
                 spheres: &self.spheres,
                 detail: self.detail,
                 quad: None,

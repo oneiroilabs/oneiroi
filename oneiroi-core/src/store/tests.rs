@@ -38,24 +38,27 @@ fn many_values_are_reserved_next_to_each_other_and_freed_on_their_own() {
         (key(3), 10),
         (key(1), 4),
     ];
-    let mut handles = Vec::new();
-    store.reserve_many(&wanted, &mut handles);
+    let mut locations = Vec::new();
+    store.reserve_many(&wanted, &mut locations);
 
-    assert_eq!(handles[1], there, "what is there keeps its place");
-    assert_eq!(handles[4], handles[0], "what is wanted twice is one value");
-    assert_eq!(handles[2].page, handles[0].page);
+    assert_eq!(locations[1], there, "what is there keeps its place");
     assert_eq!(
-        handles[2].offset,
-        handles[0].offset + 4,
+        locations[4], locations[0],
+        "what is wanted twice is one value"
+    );
+    assert_eq!(locations[2].page, locations[0].page);
+    assert_eq!(
+        locations[2].offset,
+        locations[0].offset + 4,
         "one after the other"
     );
     assert_ne!(
-        handles[3].page, handles[0].page,
+        locations[3].page, locations[0].page,
         "what does not fit goes on"
     );
     assert_eq!(store.used_words(), 3 + 4 + 6 + 10);
-    for (key, handle) in wanted.iter().map(|(key, _)| *key).zip(&handles) {
-        assert_eq!(store.get(key), Some(*handle));
+    for (key, location) in wanted.iter().map(|(key, _)| *key).zip(&locations) {
+        assert_eq!(store.get(key), Some(*location));
     }
 
     // Every piece goes back on its own, and the room is found again.
@@ -65,7 +68,7 @@ fn many_values_are_reserved_next_to_each_other_and_freed_on_their_own() {
     assert_eq!(store.used_words(), 0);
     let again = store.reserve(key(4), 16);
     assert_eq!(again.len, 16);
-    assert!(again.page <= handles[3].page);
+    assert!(again.page <= locations[3].page);
 }
 
 #[test]
@@ -114,9 +117,9 @@ fn data_is_keyed_while_it_is_copied() {
     // and nothing at all.
     let words: Vec<u32> = (0..10_000).collect();
     for words in [&words[..], &words[..5], &words[..250], &words[..260], &[]] {
-        let (key, handle) = store.insert_data(&u32::INFO, words);
+        let (key, location) = store.insert_data(&u32::INFO, words);
         assert_eq!(key, ContentKey::of_data(&u32::INFO, words));
-        assert_eq!(store.words(handle), words);
+        assert_eq!(store.words(location), words);
     }
     // What is there already is neither copied nor stored twice.
     let used = store.used_words();
@@ -147,10 +150,10 @@ fn held_values_stay_until_their_holder_is_gone() {
 #[test]
 fn outputs_are_written_in_place() {
     let mut store = Store::with_page_words(8);
-    let handle = store.reserve_output(key(1), 3);
+    let location = store.reserve_output(key(1), 3);
     assert!(store.contains(key(1)) && store.read::<u32>(key(1)).is_none());
     // SAFETY: nothing else reads or writes the reserved words.
-    unsafe { store.output_words(handle) }.copy_from_slice(&[4, 5, 6]);
+    unsafe { store.output_words(location) }.copy_from_slice(&[4, 5, 6]);
     store.commit(key(1));
     assert_eq!(store.read::<u32>(key(1)), Some(&[4, 5, 6][..]));
     assert_eq!(store.take_dirty(), [(0, 0..3)]);
@@ -249,7 +252,7 @@ fn neighbouring_writes_are_reported_as_one() {
 fn many_writes_leave_what_is_between_them_alone() {
     let mut store = Store::with_page_words(1 << 16);
     let writes = 2 * DIRTY_RANGES as u32;
-    let on_backend: Vec<Handle> = (0..writes)
+    let on_backend: Vec<Location> = (0..writes)
         .map(|n| {
             store.insert(key(n), &[n]);
             store.reserve(key(writes + n), 4)
@@ -257,8 +260,8 @@ fn many_writes_leave_what_is_between_them_alone() {
         .collect();
     let dirty = store.take_dirty();
     assert_eq!(dirty.len(), writes as usize);
-    for handle in on_backend {
-        let words = handle.offset..handle.offset + handle.len;
+    for location in on_backend {
+        let words = location.offset..location.offset + location.len;
         assert!(
             dirty
                 .iter()
@@ -328,12 +331,12 @@ fn freed_runs_coalesce() {
 #[test]
 fn the_smallest_run_which_fits_is_taken() {
     let mut store = Store::with_page_words(16);
-    let handles: Vec<_> = [3, 1, 5, 1, 2]
+    let locations: Vec<_> = [3, 1, 5, 1, 2]
         .into_iter()
         .map(|len| store.alloc(len))
         .collect();
-    store.free(handles[0]);
-    store.free(handles[2]);
+    store.free(locations[0]);
+    store.free(locations[2]);
     // Into the range of 3 rather than the one of 5.
     assert_eq!(store.alloc(3).offset, 0);
     // Into what is left at the end, which fits exactly.

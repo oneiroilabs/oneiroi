@@ -5,7 +5,7 @@ use godot::{
     prelude::*,
 };
 use oneiroi::{
-    device::Placing,
+    device::ProcessorChoice,
     engine::{Engine, Executor, Instance},
     glam::Vec3,
     graph::{Graph, GraphParam, Library, NodeKind, Value, examples},
@@ -269,7 +269,7 @@ impl OneiroiCheck {
         nodes::register(&mut registry);
         let mut executor = GodotExecutor::local(rd);
         // Else the small examples would be compared with the CPU on the CPU.
-        executor.set_placing(Placing::Device);
+        executor.set_processor_choice(ProcessorChoice::Device);
         executor.compile_in_background(registry.iter());
         executor.wait_for_pipelines();
         let mut check = Check {

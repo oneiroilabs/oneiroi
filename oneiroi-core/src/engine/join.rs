@@ -46,8 +46,8 @@ impl<E: Executor> Engine<E> {
         } = slice;
         let range = match self.store.is_resident(starts) {
             true => {
-                let handle = self.store.get(starts).unwrap();
-                let starts = self.store.words(handle);
+                let location = self.store.get(starts).unwrap();
+                let starts = self.store.words(location);
                 let at = |input: u32| starts.get(input as usize).copied();
                 at(inputs.start).zip(at(inputs.end))
             }
@@ -68,7 +68,7 @@ impl<E: Executor> Engine<E> {
     }
 
     /// Puts the inputs together where they are, without bringing anything
-    /// over from the backend: their handles say how long each is, and so
+    /// over from the backend: their locations say how long each is, and so
     /// where its groups go.
     pub(super) fn join(&mut self, join: Join) {
         let Join {
@@ -90,7 +90,7 @@ impl<E: Executor> Engine<E> {
                     at += self
                         .store
                         .get(*input)
-                        .map_or(0, |handle| handle.len / ty.words);
+                        .map_or(0, |location| location.len / ty.words);
                     first
                 })
                 .collect();
@@ -108,8 +108,8 @@ impl<E: Executor> Engine<E> {
             let len = self
                 .store
                 .get(*input)
-                .map_or(0, |handle| handle.len / ty.words);
-            let words = self.store.get(*groups).map_or(0, |handle| handle.len);
+                .map_or(0, |location| location.len / ty.words);
+            let words = self.store.get(*groups).map_or(0, |location| location.len);
             match words {
                 // No offsets are a single group of everything.
                 0 => {
@@ -147,7 +147,9 @@ impl<E: Executor> Engine<E> {
         // Offsets the CPU has are put together there, so that reading them later does
         // not need the backend.
         let resident = groups.iter().all(|groups| {
-            self.store.get(*groups).is_none_or(|handle| handle.len == 0)
+            self.store
+                .get(*groups)
+                .is_none_or(|location| location.len == 0)
                 || self.store.is_resident(*groups)
         });
         match resident {
@@ -155,8 +157,8 @@ impl<E: Executor> Engine<E> {
                 let words: Vec<u32> = ranges
                     .iter()
                     .flat_map(|range| {
-                        let handle = self.store.get(range.key).unwrap();
-                        let words = &self.store.words(handle)[range.start as usize..];
+                        let location = self.store.get(range.key).unwrap();
+                        let words = &self.store.words(location)[range.start as usize..];
                         words[..range.len as usize]
                             .iter()
                             .map(|word| range.rebase(*word))

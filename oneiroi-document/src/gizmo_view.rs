@@ -10,7 +10,7 @@ mod track;
 
 use glam::{Quat, Vec2, Vec3};
 use oneiroi_graph::NodeId;
-use oneiroi_nodes::meta::gizmo::{Constraint, Gizmo, Handle, Move, Shape};
+use oneiroi_nodes::meta::gizmo::{Constraint, Gizmo, Handle, HandleShape, Move};
 
 use self::{
     outline::{distance, outline, within},
@@ -197,7 +197,7 @@ impl GizmoState {
 /// Whether `handle` is a point which can be selected and dragged with others.
 fn is_point(handle: &Handle) -> bool {
     let moves = matches!(handle.constraint, Constraint::Free | Constraint::Plane(_));
-    handle.shape == Shape::Dot && moves
+    handle.shape == HandleShape::Dot && moves
 }
 
 /// The middle of `points`.
@@ -211,7 +211,7 @@ impl<H: Host> GizmoView<'_, H> {
     /// own is not.
     fn has_points(&self) -> bool {
         let handles = &self.gizmo.handles;
-        handles.iter().any(is_point) && !handles.iter().any(|h| h.shape == Shape::Arrow)
+        handles.iter().any(is_point) && !handles.iter().any(|h| h.shape == HandleShape::Arrow)
     }
 
     /// What tells whether the points which are selected are of this gizmo.
@@ -259,10 +259,10 @@ impl<H: Host> GizmoView<'_, H> {
         for (word, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
             let along = axis.to_array();
             if !is_normal(axis) {
-                handles.push(handle(Constraint::Axis(along), Shape::Arrow));
+                handles.push(handle(Constraint::Axis(along), HandleShape::Arrow));
             }
             if normal.is_none() || is_normal(axis) {
-                handles.push(handle(Constraint::Plane(along), Shape::Patch));
+                handles.push(handle(Constraint::Plane(along), HandleShape::Patch));
                 if selected.len() > 1 {
                     let turn = Constraint::Turn {
                         center: at,
@@ -270,7 +270,7 @@ impl<H: Host> GizmoView<'_, H> {
                         word,
                         value: 0.0,
                     };
-                    handles.push(handle(turn, Shape::Ring));
+                    handles.push(handle(turn, HandleShape::Ring));
                 }
             }
         }
@@ -279,7 +279,7 @@ impl<H: Host> GizmoView<'_, H> {
                 word: 0,
                 value: 1.0,
             };
-            handles.push(handle(grow, Shape::Rim));
+            handles.push(handle(grow, HandleShape::Rim));
         }
         handles
     }
@@ -291,9 +291,11 @@ impl<H: Host> GizmoView<'_, H> {
             outline(&self.lens, handle, &mut seen);
             match handle.shape {
                 // Anything else over it is meant instead.
-                Shape::Patch if seen.len() == 4 && within(&seen, position) => PICK * 0.5,
-                Shape::Patch => f32::MAX,
-                Shape::Dot | Shape::Arrow | Shape::Ring | Shape::Rim => distance(&seen, position),
+                HandleShape::Patch if seen.len() == 4 && within(&seen, position) => PICK * 0.5,
+                HandleShape::Patch => f32::MAX,
+                HandleShape::Dot | HandleShape::Arrow | HandleShape::Ring | HandleShape::Rim => {
+                    distance(&seen, position)
+                }
             }
         };
         let around = self.around(selected);
@@ -387,9 +389,9 @@ impl<H: Host> GizmoView<'_, H> {
             return Vec::new();
         };
         let what = match handle.shape {
-            Shape::Dot | Shape::Arrow | Shape::Patch => "Move",
-            Shape::Ring => "Turn",
-            Shape::Rim => "Scale",
+            HandleShape::Dot | HandleShape::Arrow | HandleShape::Patch => "Move",
+            HandleShape::Ring => "Turn",
+            HandleShape::Rim => "Scale",
         };
         let short = |value: f32| snap(value, 0.001) + 0.0;
         let drag = state.drag.as_ref();
@@ -400,7 +402,7 @@ impl<H: Host> GizmoView<'_, H> {
                 let by = Vec3::from_array(to) - Vec3::from_array(drag.handle.at);
                 format!("by x {} y {} z {}", short(by.x), short(by.y), short(by.z))
             }
-            Some((_, Move::Value(value))) if handle.shape == Shape::Ring => {
+            Some((_, Move::Value(value))) if handle.shape == HandleShape::Ring => {
                 format!("by {}°", short(value))
             }
             Some((_, Move::Value(value))) => format!("by {}", short(value)),

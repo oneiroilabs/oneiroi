@@ -14,7 +14,7 @@ struct Dispatch {
     /// The word its calls start at.
     calls: u32,
     groups: (u32, u32),
-    /// Whether what comes after reads what this step made.
+    /// Whether what comes after reads what this round made.
     barrier: bool,
 }
 
@@ -57,15 +57,15 @@ impl GodotExecutor {
         pass.expect("only what is ready is planned")
     }
 
-    /// Takes what the level dispatches, in the order of its steps.
+    /// Takes what the level dispatches, in the order of its rounds.
     pub(super) fn record_level(&mut self) {
         if self.plan.level.is_empty() {
             return;
         }
         let start = self.plan.phases.start();
         let mut level = std::mem::take(&mut self.plan.level);
-        for step in level.steps() {
-            for dispatch in step {
+        for round in level.rounds() {
+            for dispatch in round {
                 let range = dispatch.calls.start as usize..dispatch.calls.end as usize;
                 let calls = &level.calls()[range];
                 let at = self.recorded.calls.len();
@@ -94,7 +94,7 @@ impl GodotExecutor {
                     barrier: false,
                 });
             }
-            // The next step, or the next level, reads what this one made.
+            // The next round, or the next level, reads what this one made.
             if let Some(last) = self.recorded.dispatches.last_mut() {
                 last.barrier = true;
             }

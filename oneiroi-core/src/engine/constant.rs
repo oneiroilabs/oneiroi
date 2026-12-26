@@ -16,7 +16,7 @@ use crate::{
 /// one. Its keys are derived here once, and the values the rest of the program
 /// reads of it are pinned in the store for as long as the program is there. An
 /// edit of a parameter then only looks at what depends on that parameter.
-pub(super) struct Statics {
+pub(super) struct Constants {
     /// Whether each slot depends on a parameter.
     pub(super) dynamic: Vec<bool>,
     /// The key of each slot which does not, unset for the others.
@@ -29,7 +29,7 @@ pub(super) struct Statics {
     /// once the boundary is pinned.
     pub(super) dynamic_outputs: Vec<usize>,
     /// The constant slots the rest reads, and the constant outputs with their
-    /// companions: all that is needed of the constant part once it ran.
+    /// companions: all that is needed of the constants once they ran.
     pub(super) constant_boundary: Vec<SlotId>,
     /// Lives as long as the program: what it pins stays for that long.
     alive: Arc<()>,
@@ -37,7 +37,7 @@ pub(super) struct Statics {
     pub(super) pinned: bool,
 }
 
-impl Statics {
+impl Constants {
     pub(super) fn new(programs: &ProgramSet, program: &Program) -> Self {
         let mut depends = vec![false; program.ops.len()];
         for param in 0..program.params.len() {
@@ -58,7 +58,7 @@ impl Statics {
             })
             .collect();
 
-        // The keys of the constant part, which need no parameter.
+        // The keys of the constants, which need no parameter.
         let mut keys = Keys {
             slots: program
                 .slots
@@ -74,7 +74,7 @@ impl Statics {
             keys.derive_op(programs, program, index);
         }
 
-        // What the rest reads of the constant part, and the constant outputs with
+        // What the rest reads of the constants, and the constant outputs with
         // their companions.
         let mut constant_boundary = Vec::new();
         for op in &dynamic_ops {
@@ -118,14 +118,14 @@ impl Statics {
     }
 }
 
-/// The [`Statics`] of every program which was planned, by its place in the
+/// The [`Constants`] of every program which was planned, by its place in the
 /// [`ProgramSet`].
 #[derive(Default)]
-pub(super) struct AllStatics(Vec<Option<(ProgramId, Statics)>>);
+pub(super) struct AllConstants(Vec<Option<(ProgramId, Constants)>>);
 
-impl AllStatics {
+impl AllConstants {
     /// Those of program `id`, found the first time they are asked for.
-    pub(super) fn find(&mut self, programs: &ProgramSet, id: ProgramId) -> &mut Statics {
+    pub(super) fn find(&mut self, programs: &ProgramSet, id: ProgramId) -> &mut Constants {
         let index = id.index as usize;
         if self.0.len() <= index {
             self.0.resize_with(index + 1, || None);
@@ -135,53 +135,53 @@ impl AllStatics {
         if place.as_ref().is_some_and(|(of, _)| *of != id) {
             *place = None;
         }
-        let (_, statics) =
-            place.get_or_insert_with(|| (id, Statics::new(programs, programs.get(id))));
-        statics
+        let (_, constants) =
+            place.get_or_insert_with(|| (id, Constants::new(programs, programs.get(id))));
+        constants
     }
 
     /// Those of program `id`, once they were [found](Self::find).
-    pub(super) fn get(&self, id: ProgramId) -> Option<&Statics> {
+    pub(super) fn get(&self, id: ProgramId) -> Option<&Constants> {
         self.0
             .get(id.index as usize)?
             .as_ref()
             .filter(|(of, _)| *of == id)
-            .map(|(_, statics)| statics)
+            .map(|(_, constants)| constants)
     }
 
     #[cfg(test)]
-    pub(super) fn iter(&self) -> impl Iterator<Item = &Statics> {
-        self.0.iter().flatten().map(|(_, statics)| statics)
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Constants> {
+        self.0.iter().flatten().map(|(_, constants)| constants)
     }
 }
 
 impl<E: Executor> Engine<E> {
-    /// Pins the boundary of the constant part of every program which ran for
+    /// Pins the boundary of the constants of every program which ran for
     /// the first time, now that it is in the store.
     pub(super) fn pin_edges(&mut self) {
         for id in std::mem::take(&mut self.to_pin) {
             if !self.programs.contains(id) {
                 continue;
             }
-            let statics = self.statics.find(&self.programs, id);
-            let keys: Vec<ContentKey> = statics
+            let constants = self.constants.find(&self.programs, id);
+            let keys: Vec<ContentKey> = constants
                 .constant_boundary
                 .iter()
-                .map(|slot| statics.keys[slot.0 as usize])
+                .map(|slot| constants.keys[slot.0 as usize])
                 .collect();
             // Only once all of it is there: what was not planned yet is
             // pinned the next time.
             if keys.iter().all(|key| self.store.contains(*key)) {
-                self.store.hold_all(keys, &statics.alive);
-                statics.pinned = true;
+                self.store.hold_all(keys, &constants.alive);
+                constants.pinned = true;
             }
         }
     }
 
-    /// Lets go of the constant part of programs which were removed, so what
+    /// Lets go of the constants of programs which were removed, so what
     /// they pinned can be evicted.
     pub(super) fn forget_removed(&mut self) {
-        for place in &mut self.statics.0 {
+        for place in &mut self.constants.0 {
             if place
                 .as_ref()
                 .is_some_and(|(id, _)| !self.programs.contains(*id))

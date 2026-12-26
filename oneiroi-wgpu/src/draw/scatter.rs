@@ -3,7 +3,7 @@
 
 use oneiroi_core::{
     node::Drawable,
-    store::Handle,
+    store::Location,
     types::{CopyRow, DataType},
     wgsl::ShaderError,
 };
@@ -35,7 +35,7 @@ pub struct Scattered<'a> {
     pub source: &'a Drawable,
     /// The elements with their recipes, `Scattered` of oneiroi-nodes, in
     /// the buffer of their page.
-    pub elements: (&'a wgpu::Buffer, Handle),
+    pub elements: (&'a wgpu::Buffer, Location),
     /// The shape on the points.
     pub shape: CopiedShape<'a>,
     /// How many copies a view makes at most, a row for every group of
@@ -227,14 +227,14 @@ impl DrawStage {
         &mut self,
         preparing: &Preparing<'_>,
         scattered: &Scattered<'_>,
-    ) -> (wgpu::Buffer, Handle) {
+    ) -> (wgpu::Buffer, Location) {
         let shape = &scattered.shape;
         let capacity = scattered_rows(scattered.budget, shape.spheres.len() as u32, shape.slots);
         let scattering = self.views[preparing.index]
             .scattering
             .get_or_insert_with(|| Scattering::new(preparing.device));
         scattering.fit(preparing.device, capacity);
-        let rows = Handle {
+        let rows = Location {
             page: 0,
             offset: 0,
             len: capacity * ROW_WORDS,

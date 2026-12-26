@@ -7,7 +7,7 @@ use oneiroi_core::{
     engine::{Engine, Executor, Instance},
     material::{BakePlan, MaterialSettings, TextureDecl},
     node::{Drawable, NodeRegistry, PatchDetail, ShapeQuad, Topology},
-    store::{ContentKey, Handle},
+    store::{ContentKey, Location},
     types::TypeInfo,
 };
 
@@ -306,10 +306,10 @@ impl JoinedShapes {
 
 /// The views `drawn` is drawn in: slices of a surface next to each other in
 /// the same page, of one value which was joined, share a view; anything
-/// else has a view of its own. `handle` says where a value is.
+/// else has a view of its own. `location` says where a value is.
 pub fn slices_of(
     drawn: &[DrawItem],
-    handle: impl Fn(ContentKey) -> Option<Handle>,
+    location: impl Fn(ContentKey) -> Option<Location>,
 ) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut start = 0;
@@ -324,7 +324,7 @@ pub fn slices_of(
             !alone(before)
                 && !alone(next)
                 && before.drawable.ty.name == next.drawable.ty.name
-                && match (handle(before.key), handle(next.key)) {
+                && match (location(before.key), location(next.key)) {
                     (Some(a), Some(b)) => a.page == b.page && a.offset + a.len == b.offset,
                     _ => false,
                 }

@@ -58,7 +58,7 @@ joined tubes with one shader took 1.7 ms per frame instead of 12.
 
 A graph which uses another one gets its slices as they are, and may put copies of
 them somewhere. A slice is only another name for a part of a value, so it is cut
-right after the join it is of, and waits for no batch of work of its own. At first
+right after the join it is of, and needs no work list of its own. At first
 nothing but drawing was thought to read slices, and a graph with a window of glass
 and wood in a wall crashed.
 

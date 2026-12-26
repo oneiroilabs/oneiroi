@@ -22,16 +22,16 @@ points. This had two costs:
   of curves was a list of groups. The sockets showed `[●]` for one and `{●}`
   for the other, though both meant "some shapes".
 
-## Elements, parts and items
+## Elements, composite types and items
 
 - An **element** is one entry of the array a value is stored in: a number, a
   vector, a circle, a frame, a segment, a patch.
-- Some types are **made of parts** (`TypeInfo::parts`): an element is only a
-  part of a shape. A curve is all of its segments, and a surface all of its
+- Some types are **composite** (`TypeInfo::composite`): an element is only a
+  piece of an item. A curve is all of its segments, and a surface all of its
   patches.
 - An **item** is what an artist counts:
   - for most types, an element;
-  - for a type made of parts, a whole shape.
+  - for a composite type, a whole shape.
 
 A port has a `Cardinality`, which says how its kernel sees the elements:
 
@@ -43,7 +43,7 @@ A port has a `Cardinality`, which says how its kernel sees the elements:
 
 What that means to whoever links it is `Cardinality::items`:
 
-| `Cardinality`    | Most types            | Types made of parts  |
+| `Cardinality`    | Most types            | Composite types      |
 |-----------|-----------------------|----------------------|
 | `One`     | one item              | one shape            |
 | `Many`    | a list                | one shape            |

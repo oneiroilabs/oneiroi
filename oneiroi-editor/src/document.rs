@@ -315,7 +315,7 @@ mod tests {
             executor
                 .gpu_mut()
                 .unwrap()
-                .set_placing(oneiroi_wgpu::Placing::Device);
+                .set_processor_choice(oneiroi_wgpu::ProcessorChoice::Device);
         }
         Some(document)
     }

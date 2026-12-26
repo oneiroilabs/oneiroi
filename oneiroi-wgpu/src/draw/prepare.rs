@@ -3,7 +3,7 @@
 use glam::{Affine3A, Mat4};
 use oneiroi_core::{
     node::{Drawable, Topology},
-    store::Handle,
+    store::Location,
 };
 
 use oneiroi_shaders::{DrawArgs, LodColors, LodMethod, QUAD_BINDING, draws_quads};
@@ -45,7 +45,7 @@ fn stand_in_steps(patches: u64) -> Option<u32> {
 pub enum DrawSource<'a> {
     /// Elements of the type of the drawable, in the buffer which mirrors
     /// their page of the store.
-    Elements(&'a wgpu::Buffer, Handle),
+    Elements(&'a wgpu::Buffer, Location),
     /// Copies of a shape, of the type of the drawable. Each is drawn
     /// with the detail it needs where it is.
     Copies(Copies<'a>),
@@ -61,13 +61,13 @@ pub enum DrawSource<'a> {
 impl<'a> DrawSource<'a> {
     /// The page of the elements which are drawn, those of the shape if there is
     /// one, and where in it they are.
-    fn elements(&self) -> (&'a wgpu::Buffer, Handle) {
+    fn elements(&self) -> (&'a wgpu::Buffer, Location) {
         match self {
-            Self::Elements(page, handle) => (page, *handle),
+            Self::Elements(page, location) => (page, *location),
             Self::Copies(copies) => copies.shape.elements,
             Self::Scattered(scattered) => scattered.shape.elements,
             // Each group says itself where it is.
-            Self::Places(places) => (places.elements, Handle::default()),
+            Self::Places(places) => (places.elements, Location::default()),
         }
     }
 }

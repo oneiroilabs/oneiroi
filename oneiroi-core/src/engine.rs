@@ -26,7 +26,7 @@ pub use link::LinkError;
 
 use crate::{
     engine::{
-        constant::AllStatics,
+        constant::AllConstants,
         for_each::Expansion,
         join::{Join, Slice},
     },
@@ -51,7 +51,7 @@ pub struct Engine<E: Executor = CpuExecutor> {
     work: Vec<Step>,
     scheduled: KeySet,
     overflows: Vec<Overflow>,
-    statics: AllStatics,
+    constants: AllConstants,
     /// The programs whose constant boundary is pinned once what was planned ran.
     to_pin: Vec<ProgramId>,
     /// How many times anything was planned: whether an instance was given
@@ -78,7 +78,7 @@ impl<E: Executor> Engine<E> {
             work: Vec::new(),
             scheduled: KeySet::default(),
             overflows: Vec::new(),
-            statics: AllStatics::default(),
+            constants: AllConstants::default(),
             to_pin: Vec::new(),
             plans: 0,
         }

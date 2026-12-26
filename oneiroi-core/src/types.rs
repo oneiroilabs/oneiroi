@@ -134,7 +134,7 @@ pub struct TypeInfo {
     /// them is one: the segments of a curve, the patches of a surface. One
     /// such shape is all elements of a value without offsets, and a list of
     /// them comes with offsets, a group for each. See [`Items`](crate::node::Items).
-    pub parts: bool,
+    pub composite: bool,
     /// For copies of a shape: the type of the shape. A value of such a type is a
     /// table of [`CopyRow`]s, and the shape is a companion of it, see
     /// [`TypeInfo::copies`].
@@ -197,8 +197,8 @@ pub trait DataType: Pod {
     const WGSL: &'static str;
     const SCALAR: Scalar;
     const LAYOUT: Layout;
-    /// See [`TypeInfo::parts`].
-    const PARTS: bool = false;
+    /// See [`TypeInfo::composite`].
+    const COMPOSITE: bool = false;
 
     const INFO: TypeInfo = {
         assert!(
@@ -215,7 +215,7 @@ pub trait DataType: Pod {
             words: (size_of::<Self>() / 4) as u32,
             scalar: Self::SCALAR,
             layout: Self::LAYOUT,
-            parts: Self::PARTS,
+            composite: Self::COMPOSITE,
             prototype: None,
         }
     };

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::{
-    engine::constant::Statics,
+    engine::constant::Constants,
     program::{OpKind, Program, ProgramSet, SlotSource},
     store::ContentKey,
 };
@@ -50,22 +50,22 @@ impl Keys {
         }
     }
 
-    /// The keys of one instance of the program of `statics`: those of its
-    /// constant part as they are, and the rest derived from `params`.
+    /// The keys of one instance of the program of `constants`: those of its
+    /// constants as they are, and the rest derived from `params`.
     pub(super) fn of_instance(
-        statics: &Statics,
+        constants: &Constants,
         programs: &ProgramSet,
         program: &Program,
         params: &[ContentKey],
     ) -> Self {
         let mut keys = Self {
-            slots: statics.keys.clone(),
-            calls: statics.calls.clone(),
+            slots: constants.keys.clone(),
+            calls: constants.calls.clone(),
         };
         for (index, slot) in program.params.iter().map(|param| param.slot).enumerate() {
             keys.slots[slot.0 as usize] = params[index];
         }
-        for op in &statics.dynamic_ops {
+        for op in &constants.dynamic_ops {
             keys.derive_op(programs, program, *op as usize);
         }
         keys.calls.sort_unstable_by_key(|(op, _)| *op);

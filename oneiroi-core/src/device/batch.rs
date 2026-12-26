@@ -5,10 +5,10 @@ use std::{cmp::Reverse, ops::Range};
 
 use crate::{
     compute::{CALL_WINDOW, WORKGROUP_SIZE},
-    cost::{self, Place},
+    cost::{self, Processor},
     engine::{Executor, Work},
     node::{GpuKernel, Inputs, NodeDef},
-    store::{ContentKey, Handle, KeySet, Store},
+    store::{ContentKey, KeySet, Location, Store},
 };
 
 use super::{Device, Dispatch, Limits, Pass, Ready, Runs, passes};
@@ -19,7 +19,7 @@ struct Batch<'a> {
     items: Vec<&'a Work>,
     /// The inputs of every call and the offsets of the grouped ones, one
     /// call after the other.
-    inputs: Vec<Handle>,
+    inputs: Vec<Location>,
     /// Where the inputs of each call start in `inputs`, and where the last
     /// ends.
     starts: Vec<usize>,
@@ -43,7 +43,7 @@ impl<'a> Batch<'a> {
         self.items.len()
     }
 
-    fn inputs(&self, call: usize) -> &[Handle] {
+    fn inputs(&self, call: usize) -> &[Location] {
         &self.inputs[self.starts[call]..self.starts[call + 1]]
     }
 
@@ -129,12 +129,12 @@ pub(super) fn run_node(
     let inputs = items.iter().flat_map(|item| item.inputs.iter().copied());
     if device.plan().cpu_may(store, inputs) {
         let work = work(device, store, node, kernel, &passes, items);
-        match device.plan().prices.place(&work) {
-            Place::Cpu => {
+        match device.plan().prices.processor(&work) {
+            Processor::Cpu => {
                 run_on_cpu(device, store, items);
                 return;
             }
-            Place::Gpu => {}
+            Processor::Gpu => {}
         }
     }
 
@@ -143,11 +143,11 @@ pub(super) fn run_node(
     let taken: Vec<&Work>;
     let items = match kernel.accepts {
         Some(accepts) => {
-            let mut handles = Vec::new();
+            let mut locations = Vec::new();
             let (takes, refused) = items.iter().partition(|item| {
-                handles.clear();
-                handles.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
-                accepts(&Inputs::new(store, node, &handles))
+                locations.clear();
+                locations.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
+                accepts(&Inputs::new(store, node, &locations))
             });
             taken = takes;
             run_on_cpu(device, store, &refused);
@@ -178,7 +178,7 @@ pub(super) fn run_node(
             })
             && batch.inputs[start..]
                 .iter()
-                .all(|handle| device.reachable(handle));
+                .all(|location| device.reachable(location));
         if !fits {
             batch.drop_last_inputs();
             run_on_cpu(device, store, &[item]);
@@ -214,20 +214,20 @@ fn work(
         submitted: device.records() || !device.plan().level.is_empty(),
         ..cost::Batch::default()
     };
-    let mut handles = Vec::new();
+    let mut locations = Vec::new();
     for item in items {
-        handles.clear();
-        handles.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
-        let view = Inputs::new(store, node, &handles);
+        locations.clear();
+        locations.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
+        let view = Inputs::new(store, node, &locations);
         let mut longest = 0;
         for pass in passes.iter().filter(|pass| !pass.stage) {
             let elements = (pass.len)(&view);
             longest = longest.max(elements);
             all.words_out += (elements * pass.words) as u64;
         }
-        all.words_in += handles
+        all.words_in += locations
             .iter()
-            .map(|handle| u64::from(handle.len))
+            .map(|location| u64::from(location.len))
             .sum::<u64>();
         all.add((kernel.work)(&view, longest));
     }
@@ -254,7 +254,7 @@ fn dispatch(
     // the CPU knows already, then bring the device up to date with what
     // the CPU wrote and the new pages. A stage is kept in the store
     // under a key of its own, for every pass after it to read.
-    let mut targets: Vec<Option<Handle>> = Vec::with_capacity(batch.len() * count);
+    let mut targets: Vec<Option<Location>> = Vec::with_capacity(batch.len() * count);
     let mut wanted: Vec<(ContentKey, u32)> = Vec::with_capacity(batch.len() * count);
     let mut at: Vec<usize> = Vec::with_capacity(batch.len() * count);
     for call in 0..batch.len() {
@@ -272,8 +272,8 @@ fn dispatch(
             match pass.words_of {
                 Some(make) => {
                     let values = make(&Inputs::new(store, node, batch.inputs(call)));
-                    let handle = store.insert(key, &values);
-                    targets.push(pass.stage.then_some(handle));
+                    let location = store.insert(key, &values);
+                    targets.push(pass.stage.then_some(location));
                 }
                 None => {
                     at.push(targets.len());
@@ -283,10 +283,10 @@ fn dispatch(
             }
         }
     }
-    let mut handles = Vec::with_capacity(wanted.len());
-    store.reserve_many(&wanted, &mut handles);
-    for (at, handle) in at.into_iter().zip(handles) {
-        targets[at] = Some(handle);
+    let mut locations = Vec::with_capacity(wanted.len());
+    store.reserve_many(&wanted, &mut locations);
+    for (at, location) in at.into_iter().zip(locations) {
+        targets[at] = Some(location);
     }
     device.upload(store);
     let reachable = targets
@@ -324,10 +324,12 @@ fn dispatch(
                 for input in batch.inputs(call) {
                     level.calls.extend([input.page, input.offset, input.len]);
                 }
-                for (stage, handle) in passes.iter().zip(targets).filter(|(pass, _)| pass.stage) {
-                    let handle = handle.expect("every stage has a place");
+                for (stage, location) in passes.iter().zip(targets).filter(|(pass, _)| pass.stage) {
+                    let location = location.expect("every stage has a place");
                     debug_assert!(stage.stage);
-                    level.calls.extend([handle.page, handle.offset, handle.len]);
+                    level
+                        .calls
+                        .extend([location.page, location.offset, location.len]);
                 }
                 let target = targets[index].unwrap();
                 let elements = batch.elements(call)[index] as u32;
@@ -335,7 +337,7 @@ fn dispatch(
             }
             let largest = calls.iter().map(|call| call.0).max().unwrap_or(0);
             level.dispatches.push(Dispatch {
-                step: index.min(stages) as u32,
+                round: index.min(stages) as u32,
                 runs: Runs::Kernel { node, pass: index },
                 calls: start as u32..level.calls.len() as u32,
                 groups: (largest, calls.len() as u32),

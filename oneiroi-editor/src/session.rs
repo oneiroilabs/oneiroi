@@ -451,13 +451,13 @@ impl Session {
         index: u32,
     ) -> Option<(
         &'a ItemMaterial,
-        impl Iterator<Item = (&'a iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
+        impl Iterator<Item = (&'a iced::wgpu::Buffer, oneiroi_core::store::Location)>,
     )> {
         let material = scene.materials.get(index as usize)?.as_ref()?;
         let gpu = self.engine.executor().gpu()?;
         let place = move |&key: &ContentKey| {
-            let handle = self.engine.store().get(key)?;
-            Some((gpu.page(handle.page)?, handle))
+            let location = self.engine.store().get(key)?;
+            Some((gpu.page(location.page)?, location))
         };
         let placed = material.constants.iter().all(|key| place(key).is_some());
         placed.then(|| (material, material.constants.iter().filter_map(place)))
@@ -849,14 +849,14 @@ impl Session {
         let store = self.engine.store();
         let gpu = self.engine.executor().gpu()?;
         let sizes = drawn.iter().filter_map(|item| {
-            let handle = store.get(item.key)?;
+            let location = store.get(item.key)?;
             let fits = match item.shape {
                 // Drawn in parts.
-                Some(_) if !self.in_places(item) => gpu.page(handle.page).is_some(),
-                Some(_) => handle.len <= MOST_BOUND_WORDS,
-                None => gpu.whole_page(handle.page).is_some(),
+                Some(_) if !self.in_places(item) => gpu.page(location.page).is_some(),
+                Some(_) => location.len <= MOST_BOUND_WORDS,
+                None => gpu.whole_page(location.page).is_some(),
             };
-            (!fits && gpu.has_page(handle.page)).then_some(u64::from(handle.len) * 4)
+            (!fits && gpu.has_page(location.page)).then_some(u64::from(location.len) * 4)
         });
         sizes.max()
     }
