@@ -8,7 +8,7 @@ use super::{cull::THIN_REFERENCES, lod::MOST_LOOKED_AT, references::Referenced};
 pub(super) fn grids_of(
     referenced: &Referenced<'_>,
     error: f32,
-    max_level: u32,
+    max_detail_level: u32,
     one_sided: bool,
 ) -> Option<Grids> {
     let detail = referenced.detail.as_ref()?;
@@ -22,7 +22,7 @@ pub(super) fn grids_of(
     };
     let wanted = GridsFor {
         error,
-        most_steps: 1 << max_level,
+        most_steps: 1 << max_detail_level,
         most_cells: u32::MAX,
         one_sided,
         choice: GridChoice::Doubled,

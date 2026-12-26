@@ -374,7 +374,7 @@ pub struct ReferenceTotal {
     /// How many rows in front are the places of blocks, 0 if every reference has a row.
     pub places: u32,
     /// How many rows in front of those are places of all of them together, 0 if each of
-    /// `places` is there once. Three levels are enough for any nesting: which ones are
+    /// `places` is there once. Three lists are enough for any nesting: which ones are
     /// folded together says Reference on Points.
     pub outer: u32,
 }

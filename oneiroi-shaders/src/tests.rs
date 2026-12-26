@@ -82,7 +82,7 @@ fn first_of([along, across]: [u32; 2], most: u32) -> (usize, usize) {
     let (x, y) = (1 << along, 1 << across);
     let before = [x - 1 + along, y - 1 + across];
     let corner = before[0] * ((2 << most) + most) + (x + 1) * before[1];
-    let index = 6 * ((x - 1) * ((2 << MAX_LOD_LEVEL) - 1) + x * (y - 1));
+    let index = 6 * ((x - 1) * ((2 << MAX_DETAIL_LEVEL) - 1) + x * (y - 1));
     (corner as usize, index as usize)
 }
 
@@ -92,36 +92,45 @@ fn first_of([along, across]: [u32; 2], most: u32) -> (usize, usize) {
 fn every_draw_finds_its_own_corners() {
     let (corners, indices) = (lod_corners(), lod_indices());
     let mask = (1 << LOD_CORNER_BITS) - 1;
-    let covers = |draw: u32, levels: [u32; 2], corner: usize, index: usize| {
-        let steps = levels.map(|level| 1i32 << level);
+    let covers = |draw: u32, detail_levels: [u32; 2], corner: usize, index: usize| {
+        let steps = detail_levels.map(|detail_level| 1i32 << detail_level);
         let count = 6 * (steps[0] * steps[1]) as usize;
         let mut area = vec![0; (steps[0] * steps[1]) as usize];
         for triangle in indices[index..index + count].chunks(3) {
             let [a, b, c] = [0, 1, 2].map(|at| {
                 let word = corners[corner + usize::from(triangle[at])];
-                assert_eq!(word >> (2 * LOD_CORNER_BITS), draw, "{levels:?}");
+                assert_eq!(word >> (2 * LOD_CORNER_BITS), draw, "{detail_levels:?}");
                 [word >> LOD_CORNER_BITS & mask, word & mask].map(|at| at as i32)
             });
             let least = [0, 1].map(|way| a[way].min(b[way]).min(c[way]));
             let (ab, ac) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
-            assert_eq!(ab[0] * ac[1] - ab[1] * ac[0], -1, "{levels:?}");
-            assert!(least[0] < steps[0] && least[1] < steps[1], "{levels:?}");
+            assert_eq!(ab[0] * ac[1] - ab[1] * ac[0], -1, "{detail_levels:?}");
+            assert!(
+                least[0] < steps[0] && least[1] < steps[1],
+                "{detail_levels:?}"
+            );
             area[(least[0] * steps[1] + least[1]) as usize] += 1;
         }
-        assert!(area.iter().all(|&halves| halves == 2), "{levels:?}");
+        assert!(area.iter().all(|&halves| halves == 2), "{detail_levels:?}");
     };
     for bucket in 0..LOD_BUCKETS as u32 {
-        let levels = [bucket / (MAX_LOD_LEVEL + 1), bucket % (MAX_LOD_LEVEL + 1)];
-        let (corner, index) = first_of(levels, MAX_LOD_LEVEL);
-        covers(bucket, levels, corner, index);
+        let detail_levels = [
+            bucket / (MAX_DETAIL_LEVEL + 1),
+            bucket % (MAX_DETAIL_LEVEL + 1),
+        ];
+        let (corner, index) = first_of(detail_levels, MAX_DETAIL_LEVEL);
+        covers(bucket, detail_levels, corner, index);
     }
-    let (behind, _) = first_of([MAX_LOD_LEVEL + 1, 0], MAX_LOD_LEVEL);
-    let (every, _) = first_of([LOD_GRID_MAX_LEVEL + 1, 0], LOD_GRID_MAX_LEVEL);
+    let (behind, _) = first_of([MAX_DETAIL_LEVEL + 1, 0], MAX_DETAIL_LEVEL);
+    let (every, _) = first_of(
+        [LOD_GRID_MAX_DETAIL_LEVEL + 1, 0],
+        LOD_GRID_MAX_DETAIL_LEVEL,
+    );
     for grid in 0..LOD_GRIDS as u32 {
-        for along in 0..=LOD_GRID_MAX_LEVEL {
-            for across in 0..=LOD_GRID_MAX_LEVEL - along {
-                let (corner, _) = first_of([along, across], LOD_GRID_MAX_LEVEL);
-                let (_, index) = first_of([along, across], MAX_LOD_LEVEL);
+        for along in 0..=LOD_GRID_MAX_DETAIL_LEVEL {
+            for across in 0..=LOD_GRID_MAX_DETAIL_LEVEL - along {
+                let (corner, _) = first_of([along, across], LOD_GRID_MAX_DETAIL_LEVEL);
+                let (_, index) = first_of([along, across], MAX_DETAIL_LEVEL);
                 let corner = behind + grid as usize * every + corner;
                 covers(LOD_BUCKETS as u32 + grid, [along, across], corner, index);
             }
@@ -301,14 +310,14 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             viewport,
             error,
             offset,
-            max_level,
+            max_detail_level,
             debug,
             patches,
             capacity,
             split_capacity,
             max_split,
             slices,
-            batches,
+            draw_batches,
             mirrored;
             _padding
         }

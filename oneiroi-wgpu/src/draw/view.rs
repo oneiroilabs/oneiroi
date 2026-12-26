@@ -57,8 +57,8 @@ pub(super) struct Prepared {
     /// is ready.
     pub(super) material: Option<MaterialDraw>,
     /// What it is drawn with if it is drawn in slices, one draw for every
-    /// batch, see [`DrawStage::use_slices`](super::DrawStage::use_slices).
-    pub(super) batches: Option<super::slices::BatchDraws>,
+    /// draw batch, see [`DrawStage::use_slices`](super::DrawStage::use_slices).
+    pub(super) draw_batches: Option<super::slices::BatchDraws>,
     pub(super) draw: Draw,
     /// Compute work handed over right before the draw.
     pub(super) work: Work,
@@ -127,8 +127,8 @@ pub(super) struct Work {
     pub(super) prepass: Option<ViewPrepass>,
     /// Whether the counts of the prepass are copied for the CPU this frame.
     pub(super) count: bool,
-    /// How many batches the prepass sorts the patches into.
-    pub(super) batches: u32,
+    /// How many draw batches the prepass sorts the patches into.
+    pub(super) draw_batches: u32,
 }
 
 /// What makes the references on points of a view: the generator of which type
@@ -171,7 +171,7 @@ pub(super) struct View {
     pub(super) table: Option<wgpu::Buffer>,
     pub(super) written: Vec<super::material::ValueRef>,
     pub(super) material_bound: Bound<super::material::MaterialBindKey>,
-    /// One for every batch of its slices, see [`DrawStage::use_slices`](super::DrawStage::use_slices).
+    /// One for every draw batch of its slices, see [`DrawStage::use_slices`](super::DrawStage::use_slices).
     pub(super) batches_bound: Vec<Bound<super::slices::BatchBindKey>>,
     /// The slice table, where it was written to: the records, and the word
     /// it starts at.
@@ -187,7 +187,7 @@ pub(super) struct BindKey {
     pub(super) args: BufferRange,
     pub(super) reference_bindings: Option<ReferenceBindings>,
     /// The records of the prepass, which are made anew with the sorted
-    /// list when they grow, and the state, made anew for more batches.
+    /// list when they grow, and the state, made anew for more draw batches.
     pub(super) records: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 

@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use oneiroi_shaders::{
-    LOD_BATCH_WORDS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_TRIANGLES,
+    LOD_CLEARED, LOD_DRAW_BATCH_WORDS, LOD_LOOK_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_TRIANGLES,
     LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS, VISIBLE_HEADER,
     WORKGROUPS_PER_ROW,
 };
@@ -228,21 +228,21 @@ impl DrawStage {
         }
         // The views of a type which read the same page go through each
         // step together, as many as the binding arrays hold at a time.
-        // Each also with the most batches any of them has.
+        // Each also with the most draw batches any of them has.
         type Together<'a> = (DrawKey, &'a Prepass, Vec<&'a ViewPrepass>, u32);
         let mut together: Vec<Together> = Vec::new();
         for (_, prepared, prepass, _, bound) in prepasses.clone() {
-            let batches = prepared.work.batches;
+            let draw_batches = prepared.work.draw_batches;
             match together.iter_mut().find(|(key, prepass, views, _)| {
                 *key == prepared.key
                     && views[0].page == bound.page
                     && (views.len() as u32) < prepass.views.unwrap_or(1)
             }) {
-                Some((_, _, views, max_batches)) => {
+                Some((_, _, views, max_draw_batches)) => {
                     views.push(bound);
-                    *max_batches = (*max_batches).max(batches);
+                    *max_draw_batches = (*max_draw_batches).max(draw_batches);
                 }
-                None => together.push((prepared.key, prepass, vec![bound], batches)),
+                None => together.push((prepared.key, prepass, vec![bound], draw_batches)),
             }
         }
         let prepasses_kept = {
@@ -254,7 +254,7 @@ impl DrawStage {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut kept = Vec::with_capacity(together.len());
-            for (key, prepass, views, max_batches) in &together {
+            for (key, prepass, views, max_draw_batches) in &together {
                 let page = &views[0].page;
                 let found = match cached
                     .iter()
@@ -265,7 +265,7 @@ impl DrawStage {
                 };
                 kept.push((
                     *prepass,
-                    (views.len() as u32, *max_batches),
+                    (views.len() as u32, *max_draw_batches),
                     found.bind_group.clone(),
                     found.args.clone(),
                     found.dispatch.clone(),
@@ -279,17 +279,17 @@ impl DrawStage {
         };
 
         for (_, prepared, _, buffers, _) in prepasses.clone() {
-            match prepared.work.batches {
+            match prepared.work.draw_batches {
                 1 => encoder.clear_buffer(
                     &buffers.state,
                     LOD_CLEARED.start * 4,
                     Some((LOD_CLEARED.end - LOD_CLEARED.start) * 4),
                 ),
-                // What all batches count, the counts and cursors of each.
-                batches => encoder.clear_buffer(
+                // What all draw batches count, the counts and cursors of each.
+                draw_batches => encoder.clear_buffer(
                     &buffers.state,
                     0,
-                    Some(u64::from(batches) * LOD_BATCH_WORDS * 4),
+                    Some(u64::from(draw_batches) * LOD_DRAW_BATCH_WORDS * 4),
                 ),
             }
         }
@@ -343,10 +343,10 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Sort"),
                 timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Sort"),
             });
-            for (prepass, (views, max_batches), bind_group, _, dispatch) in &prepasses_kept {
+            for (prepass, (views, max_draw_batches), bind_group, _, dispatch) in &prepasses_kept {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.buckets);
-                pass.dispatch_workgroups(*max_batches, 1, *views);
+                pass.dispatch_workgroups(*max_draw_batches, 1, *views);
                 pass.set_pipeline(&prepass.sort);
                 pass.dispatch_workgroups_indirect(dispatch, LOD_SORT_ARGS * 4);
             }

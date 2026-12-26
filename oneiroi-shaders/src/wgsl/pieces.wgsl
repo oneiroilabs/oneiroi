@@ -37,12 +37,12 @@ fn cs_piece_draws() {
     let room = piece_room();
     for (var size = 0u; size < PIECE_SIZES; size++) {
         let start = min(first, room);
-        for (var along = 0u; along <= min(size, LOD_MAX_LEVEL); along++) {
+        for (var along = 0u; along <= min(size, LOD_MAX_DETAIL_LEVEL); along++) {
             let across = size - along;
-            if (across > LOD_MAX_LEVEL) {
+            if (across > LOD_MAX_DETAIL_LEVEL) {
                 continue;
             }
-            let bucket = along * (LOD_MAX_LEVEL + 1u) + across;
+            let bucket = along * (LOD_MAX_DETAIL_LEVEL + 1u) + across;
             piece_work[bucket] = first;
             first += lod_state[LOD_COUNTS + bucket];
         }
@@ -118,7 +118,7 @@ fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     var index = 0u;
     var sub = 0u;
     var mirrored = false;
-    var levels = vec2<u32>(0u);
+    var detail_levels = vec2<u32>(0u);
     var lod: Lod;
     if (whole) {
         if (at >= piece_work[PIECE_WORK_GRIDS + PIECE_GRIDS]) {
@@ -140,7 +140,7 @@ fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
             index = lod_records[base];
             sub = lod_records[base + 1u] & ~LOD_MIRRORED;
         }
-        levels = lod_bucket_levels(bucket);
+        detail_levels = lod_bucket_detail_levels(bucket);
         lod = lod_record_lod(record);
         mirrored = lod_record_mirrored(record);
     }
@@ -152,12 +152,12 @@ fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     sub = select(sub, reference.patches, whole);
     // Which way a sorted piece goes around was found where it is.
     mirrored = mirrored != (whole && reference.mirrored);
-    // The levels of its grid: the detail is rounded below, which may be another one.
+    // The detail levels of its grid: the detail is rounded below, which may be another one.
     let bits = sub
         | select(0u, LOD_MIRRORED, mirrored)
         | select(0u, PIECE_SETTLES, reference_args.settles != 0u && source.size > 1.0)
-        | (levels.y << PIECE_ACROSS_SHIFT)
-        | (levels.x << PIECE_ALONG_SHIFT);
+        | (detail_levels.y << PIECE_ACROSS_SHIFT)
+        | (detail_levels.x << PIECE_ALONG_SHIFT);
     let texel = PIECE_WIDTH + piece * PIECE_TEXELS;
     piece_store(texel, vec2<u32>(source.shape, source.row));
     piece_store(texel + 1u, vec2<u32>(bitcast<u32>(source.size), source.reference));

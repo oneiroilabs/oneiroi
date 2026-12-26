@@ -1,14 +1,16 @@
 //! Slices of one value drawn with materials of their own, in one view.
 //!
 //! The LOD prepass finds the slice of every patch in a table behind its
-//! records and sorts it into the batch of that slice, and every batch is one
-//! draw. Slices share a batch if they have the same pipeline, images and
+//! records and sorts it into the draw batch of that slice, and every draw batch is one
+//! draw. Slices share a draw batch if they have the same pipeline, images and
 //! values, see [`DrawBatch`].
 
 use std::ops::Range;
 
 use oneiroi_core::node::Drawable;
-use oneiroi_shaders::{Images as Access, LOD_BATCH_WORDS, LOD_MAX_BATCHES, MATERIAL_BINDING};
+use oneiroi_shaders::{
+    Images as Access, LOD_DRAW_BATCH_WORDS, LOD_MAX_DRAW_BATCHES, MATERIAL_BINDING,
+};
 
 use super::{
     DrawStage,
@@ -49,7 +51,7 @@ struct DrawBatch {
     values: Range<u32>,
 }
 
-/// How the slices of a view are drawn this frame: the batches and the slice
+/// How the slices of a view are drawn this frame: the draw batches and the slice
 /// table the prepass sorts the patches with.
 pub(super) struct DrawBatches {
     draws: Vec<DrawBatch>,
@@ -57,8 +59,8 @@ pub(super) struct DrawBatches {
     pub(super) table: Vec<u32>,
     /// How many slices there are.
     slices: u32,
-    /// Where the values of all batches are, see
-    /// [`MATERIAL_BINDING`], each batch's where a binding may start.
+    /// Where the values of all draw batches are, see
+    /// [`MATERIAL_BINDING`], each draw batch's where a binding may start.
     values: Vec<ValueRef>,
 }
 
@@ -71,13 +73,13 @@ impl DrawBatches {
         self.slices
     }
 
-    /// Whether any batch is drawn with a material.
+    /// Whether any draw batch is drawn with a material.
     pub(super) fn has_material(&self) -> bool {
         self.draws.iter().any(|batch| batch.key.is_some())
     }
 }
 
-/// The draw of a batch: the pipeline of its material, or the type's own,
+/// The draw of a draw batch: the pipeline of its material, or the type's own,
 /// its bind group, and where its state starts, in bytes, which its
 /// indirect draw reads.
 pub(super) struct BatchDraw {
@@ -91,7 +93,7 @@ pub(super) struct BatchDraws {
     pub(super) draws: Vec<BatchDraw>,
 }
 
-/// What the bind group of a batch is made of.
+/// What the bind group of a draw batch is made of.
 #[derive(PartialEq)]
 pub(super) struct BatchBindKey {
     /// What the view binds without a material.
@@ -100,7 +102,7 @@ pub(super) struct BatchBindKey {
     read: Option<BatchRead>,
 }
 
-/// What a batch reads its values and images from.
+/// What a draw batch reads its values and images from.
 #[derive(PartialEq)]
 struct BatchRead {
     material: MaterialRead,
@@ -159,10 +161,10 @@ impl DrawStage {
             .all(|slice| UsedMaterial::one_sided(slice.material.as_ref()))
     }
 
-    /// The batches the slices of view `index` are drawn in, in `pass`: one
+    /// The draw batches the slices of view `index` are drawn in, in `pass`: one
     /// for every pipeline. A material whose pipeline is not ready is drawn
     /// with the type's own in colour, and not at all in depth, until it is.
-    pub(super) fn batches(
+    pub(super) fn draw_batches(
         &mut self,
         index: usize,
         device: &wgpu::Device,
@@ -185,7 +187,7 @@ impl DrawStage {
             .div_ceil(VALUE_REF_BYTES as usize)
             .max(1);
         let all = &mut self.pages;
-        let mut batches = DrawBatches {
+        let mut draw_batches = DrawBatches {
             draws: Vec::new(),
             table: Vec::with_capacity(keys.len() * 2),
             slices: keys.len() as u32,
@@ -207,53 +209,53 @@ impl DrawStage {
                 (true, Some(material)) => material.value_refs(access, all, &mut pages, &mut values),
                 _ => true,
             };
-            let found = batches.draws.iter().position(|batch| {
+            let found = draw_batches.draws.iter().position(|batch| {
                 batch.key == key
                     && batch.images == images
                     && batch.pages == pages
-                    && batches.values[batch.values.start as usize..batch.values.end as usize]
+                    && draw_batches.values[batch.values.start as usize..batch.values.end as usize]
                         == values[..]
             });
             let batch = match found {
                 Some(batch) => batch,
                 // Values in more pages than a draw binds.
-                None if !read => own_batch(&mut batches.draws),
-                None if (batches.draws.len() as u32) < LOD_MAX_BATCHES => {
-                    let start = batches.values.len().next_multiple_of(align);
-                    batches.values.resize(start, [0; 4]);
-                    batches.values.extend_from_slice(&values);
-                    let end = batches.values.len();
+                None if !read => own_batch(&mut draw_batches.draws),
+                None if (draw_batches.draws.len() as u32) < LOD_MAX_DRAW_BATCHES => {
+                    let start = draw_batches.values.len().next_multiple_of(align);
+                    draw_batches.values.resize(start, [0; 4]);
+                    draw_batches.values.extend_from_slice(&values);
+                    let end = draw_batches.values.len();
                     // A binding holds at least one.
                     if end == start {
-                        batches.values.push([0; 4]);
+                        draw_batches.values.push([0; 4]);
                     }
-                    batches.draws.push(DrawBatch {
+                    draw_batches.draws.push(DrawBatch {
                         key,
                         images,
                         pages: pages.clone(),
                         values: start as u32..end as u32,
                     });
-                    batches.draws.len() - 1
+                    draw_batches.draws.len() - 1
                 }
-                // More materials than batches: the rest is drawn without
+                // More materials than draw batches: the rest is drawn without
                 // its material.
-                None => own_batch(&mut batches.draws),
+                None => own_batch(&mut draw_batches.draws),
             };
-            batches.table.extend([slice.first, batch as u32]);
+            draw_batches.table.extend([slice.first, batch as u32]);
         }
-        batches
+        draw_batches
     }
 
-    /// The draws of the batches of view `index`, `entries` the bindings it
+    /// The draws of the draw batches of view `index`, `entries` the bindings it
     /// has without a material and `base` what they were made for. Where
     /// the values of its slices are is written into its table.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn batch_draws(
+    pub(super) fn draws_of_batches(
         &mut self,
         index: usize,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        batches: &DrawBatches,
+        draw_batches: &DrawBatches,
         entries: &[wgpu::BindGroupEntry<'_>],
         base: &BindKey,
         state: &wgpu::Buffer,
@@ -262,14 +264,14 @@ impl DrawStage {
             .images
             .get_or_insert_with(|| Images::new(device, queue))
             .access();
-        let table = self.write_table(index, device, queue, batches.values.clone());
+        let table = self.write_table(index, device, queue, draw_batches.values.clone());
         let images = self.images.as_ref().expect("made above");
         let slot = &mut self.views[index];
         let own = base.pipeline;
         slot.batches_bound
-            .resize_with(batches.draws.len(), Bound::default);
-        let mut draws = Vec::with_capacity(batches.draws.len());
-        for ((at, batch), bound) in batches
+            .resize_with(draw_batches.draws.len(), Bound::default);
+        let mut draws = Vec::with_capacity(draw_batches.draws.len());
+        for ((at, batch), bound) in draw_batches
             .draws
             .iter()
             .enumerate()
@@ -281,7 +283,7 @@ impl DrawStage {
                 pages,
                 values: range,
             } = batch;
-            let block = at as u64 * LOD_BATCH_WORDS * 4;
+            let block = at as u64 * LOD_DRAW_BATCH_WORDS * 4;
             let reads = key.is_some_and(|key| key.reads_material());
             let layout = match key {
                 Some(key) => match self.materials.get(key) {
@@ -310,13 +312,13 @@ impl DrawStage {
                 let mut entries: Vec<_> = entries
                     .iter()
                     .map(|entry| match entry.binding {
-                        // The state of its batch, as if it were all.
+                        // The state of its draw batch, as if it were all.
                         9 => wgpu::BindGroupEntry {
                             binding: 9,
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: state,
                                 offset: block,
-                                size: wgpu::BufferSize::new(LOD_BATCH_WORDS * 4),
+                                size: wgpu::BufferSize::new(LOD_DRAW_BATCH_WORDS * 4),
                             }),
                         },
                         _ => entry.clone(),
@@ -339,7 +341,7 @@ impl DrawStage {
                     entries.extend(image_slots(images, slots));
                 }
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Oneiroi Batch"),
+                    label: Some("Oneiroi Draw Batch"),
                     layout,
                     entries: &entries,
                 })
@@ -354,19 +356,19 @@ impl DrawStage {
     }
 }
 
-/// The batch of the type's own pipeline among `batches`, made if there is
+/// The draw batch of the type's own pipeline among `draw_batches`, made if there is
 /// none, or the first if there is no room for it.
-fn own_batch(batches: &mut Vec<DrawBatch>) -> usize {
-    match batches.iter().position(|batch| batch.key.is_none()) {
+fn own_batch(draw_batches: &mut Vec<DrawBatch>) -> usize {
+    match draw_batches.iter().position(|batch| batch.key.is_none()) {
         Some(batch) => batch,
-        None if (batches.len() as u32) < LOD_MAX_BATCHES => {
-            batches.push(DrawBatch {
+        None if (draw_batches.len() as u32) < LOD_MAX_DRAW_BATCHES => {
+            draw_batches.push(DrawBatch {
                 key: None,
                 images: Vec::new(),
                 pages: Vec::new(),
                 values: 0..0,
             });
-            batches.len() - 1
+            draw_batches.len() - 1
         }
         None => 0,
     }

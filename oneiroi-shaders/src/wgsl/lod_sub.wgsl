@@ -238,7 +238,7 @@ fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, pixels: f32, bend
     if (pixels > LOD_POINT && distance(first, last) < 1e-3 * length) {
         least = 4.0;
     }
-    let max_steps = f32(1u << args.max_level);
+    let max_steps = f32(1u << args.max_detail_level);
     let limit = lod_most_steps(pixels);
     let wanted = max(min(sqrt(LOD_OFF * bend / args.error), limit), least);
     return vec4<f32>(min(wanted, max_steps), wanted, length, limit);
@@ -398,7 +398,7 @@ fn lod_look_of(lines: array<vec4<f32>, LOD_LINES>, twist: f32, beyond: u32, faci
         max(middle_along.w, max(along_from.w, along_to.w)),
         max(middle_across.w, max(across_from.w, across_to.w)),
     );
-    inside = min(lod_twist_steps(inside, twist, limit), vec2<f32>(f32(1u << args.max_level)));
+    inside = min(lod_twist_steps(inside, twist, limit), vec2<f32>(f32(1u << args.max_detail_level)));
     wanted = lod_twist_steps(wanted, twist, limit);
     // An edge which is a point, like the tip of a cone, meets what is next
     // to it however many steps it has. With those of the inside, each cell
@@ -465,9 +465,9 @@ fn lod_record_lod(record: u32) -> Lod {
     );
 }
 
-// The levels of the grid of a bucket, along and across.
-fn lod_bucket_levels(bucket: u32) -> vec2<u32> {
-    return vec2<u32>(bucket / (LOD_MAX_LEVEL + 1u), bucket % (LOD_MAX_LEVEL + 1u));
+// The detail levels of the grid of a bucket, along and across.
+fn lod_bucket_detail_levels(bucket: u32) -> vec2<u32> {
+    return vec2<u32>(bucket / (LOD_MAX_DETAIL_LEVEL + 1u), bucket % (LOD_MAX_DETAIL_LEVEL + 1u));
 }
 
 // With mesh shaders a large patch is cut into blocks of this many cells
@@ -478,27 +478,27 @@ const LOD_MESH_BLOCK: u32 = 8u;
 const LOD_MESH_VERTICES: u32 = 81u;
 const LOD_MESH_TRIANGLES: u32 = 128u;
 
-// How many patches of a bucket of `levels` one mesh shader makes whole, or
+// How many patches of a bucket of `detail_levels` one mesh shader makes whole, or
 // 0 when each is cut into blocks.
-fn lod_mesh_bundle(levels: vec2<u32>) -> u32 {
-    let cells = vec2<u32>(1u) << levels;
+fn lod_mesh_bundle(detail_levels: vec2<u32>) -> u32 {
+    let cells = vec2<u32>(1u) << detail_levels;
     let vertices = (cells.x + 1u) * (cells.y + 1u);
     let triangles = cells.x * cells.y * 2u;
     return min(LOD_MESH_VERTICES / vertices, LOD_MESH_TRIANGLES / triangles);
 }
 
-// Into how many blocks along and across a patch of `levels` is cut.
-fn lod_mesh_blocks(levels: vec2<u32>) -> vec2<u32> {
-    let cells = vec2<u32>(1u) << levels;
+// Into how many blocks along and across a patch of `detail_levels` is cut.
+fn lod_mesh_blocks(detail_levels: vec2<u32>) -> vec2<u32> {
+    let cells = vec2<u32>(1u) << detail_levels;
     return (cells + LOD_MESH_BLOCK - 1u) / LOD_MESH_BLOCK;
 }
 
-// How many mesh shaders `count` patches of a bucket of `levels` take.
-fn lod_mesh_groups(levels: vec2<u32>, count: u32) -> u32 {
-    let bundle = lod_mesh_bundle(levels);
+// How many mesh shaders `count` patches of a bucket of `detail_levels` take.
+fn lod_mesh_groups(detail_levels: vec2<u32>, count: u32) -> u32 {
+    let bundle = lod_mesh_bundle(detail_levels);
     if (bundle != 0u) {
         return (count + bundle - 1u) / bundle;
     }
-    let blocks = lod_mesh_blocks(levels);
+    let blocks = lod_mesh_blocks(detail_levels);
     return count * blocks.x * blocks.y;
 }

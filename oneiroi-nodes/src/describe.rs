@@ -93,7 +93,7 @@ macro_rules! node {
             label: $label:literal,
             category: $category:literal,
             version: $version:expr,
-            inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? $(=> $quantity:ident $(in $section:literal)?)? ; )* }
+            inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? $(=> $quantity:ident $(in $heading:literal)?)? ; )* }
             outputs { $( $(#[doc = $odoc:literal])* port $output:expr $(, $olabel:literal)? ; )* }
             cpu: $cpu:expr,
             $(bounds: $bounds:expr,)?
@@ -123,14 +123,14 @@ macro_rules! node {
                         label: $crate::__or_empty!($($ilabel)?),
                         doc: concat!($($idoc, "\n"),*),
                         quantity: $crate::__quantity!($($quantity)?),
-                        section: $crate::__or_empty!($($($section)?)?),
+                        heading: $crate::__or_empty!($($($heading)?)?),
                     }),*],
                     outputs: &[$($crate::__meta::PortMeta {
                         name: $output.name,
                         label: $crate::__or_empty!($($olabel)?),
                         doc: concat!($($odoc, "\n"),*),
                         quantity: $crate::__quantity!(),
-                        section: "",
+                        heading: "",
                     }),*],
                 };
             }
@@ -148,7 +148,7 @@ macro_rules! generic_node {
         $vis:vis static $name:ident = $id:literal {
             label: $label:literal,
             category: $category:literal,
-            inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? $(=> $quantity:ident $(in $section:literal)?)? ; )* }
+            inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? $(=> $quantity:ident $(in $heading:literal)?)? ; )* }
             outputs { $( $(#[doc = $odoc:literal])* port $output:expr $(, $olabel:literal)? ; )* }
         }
     ) => {
@@ -171,14 +171,14 @@ macro_rules! generic_node {
                         label: $crate::__or_empty!($($ilabel)?),
                         doc: concat!($($idoc, "\n"),*),
                         quantity: $crate::__quantity!($($quantity)?),
-                        section: $crate::__or_empty!($($($section)?)?),
+                        heading: $crate::__or_empty!($($($heading)?)?),
                     }),*],
                     outputs: &[$($crate::__meta::PortMeta {
                         name: $output.name,
                         label: $crate::__or_empty!($($olabel)?),
                         doc: concat!($($odoc, "\n"),*),
                         quantity: $crate::__quantity!(),
-                        section: "",
+                        heading: "",
                     }),*],
                 };
             }

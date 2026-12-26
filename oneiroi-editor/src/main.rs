@@ -88,14 +88,14 @@ impl PaneKind {
 }
 
 /// The headings of `inputs`, each once, in the order they come first.
-fn sections(inputs: &[PinInfo]) -> Vec<&'static str> {
-    let mut sections = Vec::new();
+fn headings(inputs: &[PinInfo]) -> Vec<&'static str> {
+    let mut headings = Vec::new();
     for input in inputs {
-        if !sections.contains(&input.section) {
-            sections.push(input.section);
+        if !headings.contains(&input.heading) {
+            headings.push(input.heading);
         }
     }
-    sections
+    headings
 }
 
 /// A pane popped out into a window of its own, and where it goes back.
@@ -335,7 +335,7 @@ enum Message {
     Dragged(Target, usize, usize, String),
     /// A field of a number is not typed into anymore.
     Left(Target, usize, usize),
-    /// Folds a section of inputs, or shows them again.
+    /// Folds the inputs under a heading, or shows them again.
     Fold(&'static str),
     /// Something in the picker of a color.
     Color(Picking),
@@ -507,7 +507,7 @@ struct Editor {
     /// and component. It is kept while it is typed, even when it is
     /// already set, so a number can be typed as `1.` on the way to `1.5`.
     typing: HashMap<(Target, usize, usize), String>,
-    /// The sections of inputs which are folded, in every node which has them.
+    /// The headings whose inputs are folded, in every node which has them.
     folded: HashSet<&'static str>,
     /// The picker of a color which is open.
     picker: Option<Picker>,
@@ -1043,9 +1043,9 @@ impl Editor {
                     });
             }
             Message::Graphs(Graphs::Rename(name)) => return self.rename(name),
-            Message::Fold(section) => {
-                if !self.folded.remove(section) {
-                    self.folded.insert(section);
+            Message::Fold(heading) => {
+                if !self.folded.remove(heading) {
+                    self.folded.insert(heading);
                 }
                 return Task::none();
             }
@@ -2207,21 +2207,21 @@ impl Editor {
             .height(Fill)
             ._boxed();
         }
-        for section in sections(&info.inputs) {
+        for heading in headings(&info.inputs) {
             // The first ones need no heading.
-            if !section.is_empty() {
-                let folded = self.folded.contains(section);
+            if !heading.is_empty() {
+                let folded = self.folded.contains(heading);
                 let sign = if folded { "▸" } else { "▾" };
-                let heading = row![
+                let title = row![
                     style::hint(sign).width(style::GAP * 2.0),
-                    style::hint(section)
+                    style::hint(heading)
                 ];
-                rows = rows.push(style::heading(heading, Message::Fold(section))._boxed());
+                rows = rows.push(style::heading(title, Message::Fold(heading))._boxed());
                 if folded {
                     continue;
                 }
             }
-            for port in info.inputs.iter().filter(|port| port.section == section) {
+            for port in info.inputs.iter().filter(|port| port.heading == heading) {
                 rows = rows.push(self.input_row(node, port));
                 if self.edit_notes {
                     rows = rows.push(self.note_fields(node, Side::Input, port));

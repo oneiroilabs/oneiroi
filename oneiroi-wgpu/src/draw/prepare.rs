@@ -126,18 +126,22 @@ pub(super) struct ViewMaterials {
     /// The pipeline of the one material of all of it.
     key: Option<MaterialKey>,
     /// How its slices are drawn instead, if it has any.
-    pub(super) batches: Option<DrawBatches>,
+    pub(super) draw_batches: Option<DrawBatches>,
     /// Whether what faces away from the camera may be skipped.
     pub(super) one_sided: bool,
 }
 
 impl ViewMaterials {
     fn any(&self) -> bool {
-        self.key.is_some() || self.batches.as_ref().is_some_and(DrawBatches::has_material)
+        self.key.is_some()
+            || self
+                .draw_batches
+                .as_ref()
+                .is_some_and(DrawBatches::has_material)
     }
 
-    pub(super) fn batch_count(&self) -> u32 {
-        self.batches.as_ref().map_or(1, DrawBatches::count)
+    pub(super) fn draw_batch_count(&self) -> u32 {
+        self.draw_batches.as_ref().map_or(1, DrawBatches::count)
     }
 }
 
@@ -255,9 +259,12 @@ impl DrawStage {
             _ => (view.rings.max(1), view.sides.max(1)),
         };
         let grids = match (&referenced, kind.lod(), preparing.auto()) {
-            (Some(referenced), Some(LodMethod::VertexPulling), Some(auto)) => {
-                grids_of(referenced, auto.error, auto.max_level, materials.one_sided)
-            }
+            (Some(referenced), Some(LodMethod::VertexPulling), Some(auto)) => grids_of(
+                referenced,
+                auto.error,
+                auto.max_detail_level,
+                materials.one_sided,
+            ),
             _ => None,
         };
         let grids = grids.as_ref();
@@ -314,7 +321,7 @@ impl DrawStage {
             scatter,
             prepass: None,
             count: false,
-            batches: materials.batch_count(),
+            draw_batches: materials.draw_batch_count(),
         };
         self.bind_view(
             preparing,
@@ -375,7 +382,7 @@ impl DrawStage {
     }
 
     /// The materials a view is drawn with. Slices are
-    /// sorted into the batches of their pipelines by the LOD prepass:
+    /// sorted into the draw batches of their pipelines by the LOD prepass:
     /// anything else, or what is not `in_slices`, is drawn without the
     /// materials of its slices.
     fn view_materials(
@@ -392,17 +399,17 @@ impl DrawStage {
             ..
         } = *preparing;
         let has_slices = self.has_slices(index);
-        let (key, batches) = match (self.material_pass(preparing, kind), kind) {
+        let (key, draw_batches) = match (self.material_pass(preparing, kind), kind) {
             (None, _) => (None, None),
             (Some(pass), Kind::Lod(_)) if in_slices && has_slices => {
-                let batches = self.batches(index, device, drawable, kind, pass);
-                (None, Some(batches))
+                let draw_batches = self.draw_batches(index, device, drawable, kind, pass);
+                (None, Some(draw_batches))
             }
             (Some(pass), _) => (self.material_pipeline(preparing, kind, pass), None),
         };
         let materials = ViewMaterials {
             key,
-            batches,
+            draw_batches,
             one_sided: match has_slices {
                 true => self.slices_one_sided(index),
                 false => UsedMaterial::one_sided(self.used(index)),
@@ -515,12 +522,12 @@ impl DrawStage {
         let material = materials
             .key
             .and_then(|material| self.material_draw(preparing, material, &entries, &bind_key));
-        let batches = match (&materials.batches, &lod_buffers) {
-            (Some(batches), Some(buffers)) => Some(self.batch_draws(
+        let draw_batches = match (&materials.draw_batches, &lod_buffers) {
+            (Some(draw_batches), Some(buffers)) => Some(self.draws_of_batches(
                 index,
                 device,
                 queue,
-                batches,
+                draw_batches,
                 &entries,
                 &bind_key,
                 &buffers.state,
@@ -553,7 +560,7 @@ impl DrawStage {
             key,
             bind_group,
             material,
-            batches,
+            draw_batches,
             draw,
             work,
         });

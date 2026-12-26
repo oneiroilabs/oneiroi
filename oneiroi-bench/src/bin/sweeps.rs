@@ -209,7 +209,7 @@ impl Bench {
             sides: 1,
             auto: Some(AutoDetail {
                 error: 0.25,
-                max_level: 6,
+                max_detail_level: 6,
                 viewport: (SIZE.0 as f32, SIZE.1 as f32),
                 colors: LodColors::Shaded,
                 count: false,

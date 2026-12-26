@@ -79,10 +79,10 @@ pub struct AutoDetail {
     /// What is tighter than a circle with a radius of 16 pixels may be off
     /// further: it gets steps no shorter than such a circle does.
     pub error: f32,
-    /// A piece of a patch never gets more than `2^max_level` steps along a
+    /// A piece of a patch never gets more than `2^max_detail_level` steps along a
     /// side. Where a patch needs more and its type allows it, it is cut
     /// into pieces, see [`Drawable::split`](oneiroi_core::node::Drawable::split).
-    pub max_level: u32,
+    pub max_detail_level: u32,
     /// The size of the area which is drawn into, in the pixels someone sees, see
     /// [`AutoDetail::area`]. All limits are in these: how far off a surface may be,
     /// and how small a reference is to be a quad, thinned out or left out.
@@ -262,9 +262,9 @@ impl DrawStage {
             return 0;
         };
         prepared
-            .batches
+            .draw_batches
             .as_ref()
-            .map_or(1, |batches| batches.draws.len())
+            .map_or(1, |draw_batches| draw_batches.draws.len())
     }
 
     /// How many writes of the arguments of views there were, and how many
@@ -339,8 +339,8 @@ impl DrawStage {
         let wanted = self.has_slices(index) || self.used(index).is_some();
         !wanted
             || prepared.material.is_some()
-            || prepared.batches.as_ref().is_some_and(|batches| {
-                let mut draws = batches.draws.iter();
+            || prepared.draw_batches.as_ref().is_some_and(|draw_batches| {
+                let mut draws = draw_batches.draws.iter();
                 draws.all(|batch| batch.material.is_some())
             })
     }

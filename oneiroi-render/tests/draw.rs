@@ -486,7 +486,7 @@ impl Scene {
         DrawView {
             auto: Some(AutoDetail {
                 error,
-                max_level: 6,
+                max_detail_level: 6,
                 viewport: (SIZE as f32, SIZE as f32),
                 colors,
                 count: true,
@@ -3000,7 +3000,7 @@ fn shadow_view(shadow: &SunShadow) -> DrawView {
         sides: 1,
         auto: Some(AutoDetail {
             error: 0.25,
-            max_level: 6,
+            max_detail_level: 6,
             viewport: (size, size),
             colors: LodColors::Shaded,
             count: false,
@@ -4221,8 +4221,12 @@ fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
         for (method, mut renderer) in renderers(&scene) {
             // More triangles than all its patches can have whole, at the
             // finest the view asks for: they were cut.
-            let level = scene.auto(0.02, LodColors::Shaded).auto.unwrap().max_level;
-            let whole = (patches * 2) << (2 * level);
+            let detail_level = scene
+                .auto(0.02, LodColors::Shaded)
+                .auto
+                .unwrap()
+                .max_detail_level;
+            let whole = (patches * 2) << (2 * detail_level);
             let cut = counted(&mut scene, &mut renderer, 0.02);
             assert!(
                 cut > whole,

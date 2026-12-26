@@ -60,7 +60,7 @@ pub struct PinInfo {
     /// What the numbers of an input are.
     pub quantity: Quantity,
     /// The heading an input is under, empty for none.
-    pub section: &'static str,
+    pub heading: &'static str,
     /// What an output carries in this graph, as far as it runs, and an output of
     /// the graph gets: a member for each type and material.
     pub members: Vec<Member>,
@@ -80,7 +80,7 @@ impl PinInfo {
             choices: Vec::new(),
             default_ty: None,
             quantity: Quantity::Number,
-            section: "",
+            heading: "",
             members: Vec::new(),
         }
     }

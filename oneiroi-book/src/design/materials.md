@@ -53,8 +53,9 @@ value, lowering keeps which slice of it has which material. Nodes which keep the
 elements in place keep the slices too. Others get the shapes of each material on
 their own.
 
-All slices are drawn as one view, with an indirect draw for each material: 2000
-joined tubes with one shader took 1.7 ms per frame instead of 12.
+All slices are drawn as one view, with an indirect draw for each draw batch: the slices
+whose materials have the same pipeline and images. 2000 joined tubes with one shader
+took 1.7 ms per frame instead of 12.
 
 A graph which uses another one gets its slices as they are, and may put references to
 them somewhere. A slice is only another name for a part of a value, so it is cut

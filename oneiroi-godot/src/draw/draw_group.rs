@@ -16,7 +16,7 @@ use oneiroi::{
     node::Drawable,
     shaders::{
         BlockArgs, CullArgs, GridChoice, Grids, GridsFor, Groups, LodArgs, LodShader,
-        MAX_LOD_LEVEL, NO_GRIDS, PIECE_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place,
+        MAX_DETAIL_LEVEL, NO_GRIDS, PIECE_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place,
         REFERENCE_CELLS, ReferenceArgs, ScatterArgs, Sight, around_of, eye_of,
         items::{DrawItem, ItemMaterial, JoinedShapes},
         share_of,
@@ -345,7 +345,7 @@ impl DrawGroup {
         let grids = [0, 1].map(|at| {
             let wanted = GridsFor {
                 error: ERRORS[at],
-                most_steps: 1 << MAX_LOD_LEVEL,
+                most_steps: 1 << MAX_DETAIL_LEVEL,
                 most_cells: REFERENCE_CELLS,
                 one_sided: one_sided[at],
                 choice,
@@ -644,7 +644,7 @@ impl DrawGroup {
             viewport: view.viewport,
             error,
             offset: 0,
-            max_level: MAX_LOD_LEVEL,
+            max_detail_level: MAX_DETAIL_LEVEL,
             debug: 0,
             patches: 0,
             capacity: 0,
@@ -654,7 +654,7 @@ impl DrawGroup {
                 false => 1,
             },
             slices: 0,
-            batches: 1,
+            draw_batches: 1,
             // No camera of Godot does, and it turns what a transform mirrors itself.
             mirrored: 0,
             _padding: [0; 3],

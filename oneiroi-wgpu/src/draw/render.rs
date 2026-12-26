@@ -12,9 +12,9 @@ use super::{
 /// Draws what was prepared for a view into a pass which is begun already,
 /// with its material if that has a pipeline.
 fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
-    // Drawn in slices: a draw for every batch, each with its own pipeline.
-    if let Some(batches) = &prepared.batches {
-        for batch in &batches.draws {
+    // Drawn in slices: a draw for every draw batch, each with its own pipeline.
+    if let Some(draw_batches) = &prepared.draw_batches {
+        for batch in &draw_batches.draws {
             match batch.material {
                 Some(key) => {
                     let (Some(Some(pipeline)), Some(materials)) =
@@ -60,8 +60,8 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared)
 /// Draws the depth of what was prepared for a view of the shadow map, if
 /// its pipeline is ready: until then it casts no shadow.
 fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
-    if let Some(batches) = &prepared.batches {
-        for batch in &batches.draws {
+    if let Some(draw_batches) = &prepared.draw_batches {
+        for batch in &draw_batches.draws {
             let Some(key) = batch.material else {
                 continue;
             };
@@ -99,7 +99,7 @@ fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Pre
 }
 
 /// The draw call of what was prepared, its pipeline and bind groups set,
-/// of the batch whose state starts at byte `block`.
+/// of the draw batch whose state starts at byte `block`.
 fn record(pass: &mut wgpu::RenderPass<'_>, draw: &Draw, block: u64) {
     match draw {
         Draw::Vertices {

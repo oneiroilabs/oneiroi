@@ -176,7 +176,7 @@ pub fn swatch<'a, Message: 'a>(
         .on_press(message)
 }
 
-/// The heading of a section, which folds it.
+/// A heading, which folds what is under it.
 pub fn heading<'a, Message: 'a, W>(content: W, message: Message) -> Button<'a, Message, W> {
     button(content)
         .padding([TIGHT, 0.0])

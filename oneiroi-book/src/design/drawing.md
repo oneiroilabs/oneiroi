@@ -688,7 +688,7 @@ saves about 1 ms per frame in the meadow.
 | Counting the visible references first and making room for those | The CPU only learns the number by a readback |
 | Each thread of the culling takes its own place in one of the lists | It took up to 0.27 instead of 0.06 ms for a million leaves, as they waited for memory most of the time. An atomic for each list by its own name helped on DX12 only |
 | A single step for small references, and a look for all which need more | A leaf needs two steps at least, so every leaf was looked at however small it was |
-| The level of a grid out of the bits of its steps, not `ceil(log2(steps))` | It was to keep 4 steps from becoming 8 where `log2(4)` is rounded up. Both drivers of the RX 7800 XT get whole powers of two right, so it left out 0.03% of the triangles |
+| The detail level of a grid out of the bits of its steps, not `ceil(log2(steps))` | It was to keep 4 steps from becoming 8 where `log2(4)` is rounded up. Both drivers of the RX 7800 XT get whole powers of two right, so it left out 0.03% of the triangles |
 | The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each reference gives the same average |
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
 | Quads as far in front as the shape is long | Nothing hides them, but bricks were drawn over the windows, which are two centimetres in front of them |

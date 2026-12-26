@@ -47,8 +47,8 @@ use crate::{
 /// How many steps every piece of a line is drawn with.
 const LINE_STEPS: u32 = 64;
 
-/// A patch of a surface gets at most `2^MAX_LEVEL` steps along a side.
-const MAX_LEVEL: u32 = 6;
+/// A patch of a surface gets at most `2^MAX_DETAIL_LEVEL` steps along a side.
+const MAX_DETAIL_LEVEL: u32 = 6;
 
 /// What lines are drawn in.
 const LINE_COLOR: math::Vec3 = math::Vec3::new(1.0, 0.75, 0.3);
@@ -415,7 +415,7 @@ pub fn seen_from(view: &ExtractedView, area: (f32, f32), error: f32) -> DrawView
         sides: 1,
         auto: Some(AutoDetail {
             error,
-            max_level: MAX_LEVEL,
+            max_detail_level: MAX_DETAIL_LEVEL,
             viewport: area,
             colors: LodColors::Shaded,
             count: false,

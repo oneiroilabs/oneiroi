@@ -4,8 +4,8 @@ use std::num::NonZeroU32;
 
 use oneiroi_core::node::Drawable;
 use oneiroi_shaders::{
-    LOD_BATCH_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader,
-    MAX_LOD_LEVEL, eye_of, mirrors,
+    LOD_DRAW_BATCH_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader,
+    MAX_DETAIL_LEVEL, eye_of, mirrors,
 };
 
 use super::{
@@ -237,11 +237,11 @@ impl LodBuffers {
         }
     }
 
-    /// The state of `batches` batches, see [`LOD_BATCH_WORDS`].
-    fn state(device: &wgpu::Device, batches: u32) -> wgpu::Buffer {
+    /// The state of `draw_batches` draw batches, see [`LOD_DRAW_BATCH_WORDS`].
+    fn state(device: &wgpu::Device, draw_batches: u32) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Oneiroi Lod State"),
-            size: 4 * LOD_BATCH_WORDS * u64::from(batches.max(1)),
+            size: 4 * LOD_DRAW_BATCH_WORDS * u64::from(draw_batches.max(1)),
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
                 | wgpu::BufferUsages::COPY_SRC
@@ -261,8 +261,8 @@ impl LodBuffers {
     }
 
     /// Makes the buffers large enough for `room`, the slice table of `table`
-    /// words behind its records, and the state of `batches` batches.
-    fn fit(&mut self, device: &wgpu::Device, room: &LodRoom, table: u32, batches: u32) {
+    /// words behind its records, and the state of `draw_batches` draw batches.
+    fn fit(&mut self, device: &wgpu::Device, room: &LodRoom, table: u32, draw_batches: u32) {
         let most = most_bytes(&device.limits());
         // The next power of two, so that something which grows step by step
         // does not need new ones each time.
@@ -280,8 +280,8 @@ impl LodBuffers {
             table,
         );
         fit(&mut self.order, "Oneiroi Lod Order", room.order(), 0);
-        if self.state.size() < 4 * LOD_BATCH_WORDS * u64::from(batches.max(1)) {
-            self.state = Self::state(device, batches);
+        if self.state.size() < 4 * LOD_DRAW_BATCH_WORDS * u64::from(draw_batches.max(1)) {
+            self.state = Self::state(device, draw_batches);
         }
     }
 
@@ -328,9 +328,9 @@ impl DrawStage {
             true => (self.split_room, LodShader::MAX_SPLIT),
             false => (0, 1),
         };
-        let batches = materials.batch_count();
-        let table = match &materials.batches {
-            Some(batches) => &batches.table[..],
+        let draw_batches = materials.draw_batch_count();
+        let table = match &materials.draw_batches {
+            Some(draw_batches) => &draw_batches.table[..],
             None => &[],
         };
         let table_words = table.len() as u32;
@@ -350,17 +350,20 @@ impl DrawStage {
             // 0 would ask for more steps than any number.
             error: auto.error.max(1e-3),
             offset,
-            max_level: auto.max_level.min(match method {
-                LodMethod::MeshShader => LodShader::MESH_MAX_LEVEL,
-                LodMethod::VertexPulling => MAX_LOD_LEVEL,
+            max_detail_level: auto.max_detail_level.min(match method {
+                LodMethod::MeshShader => LodShader::MESH_MAX_DETAIL_LEVEL,
+                LodMethod::VertexPulling => MAX_DETAIL_LEVEL,
             }),
             debug: auto.colors as u32,
             patches: room.patches,
             capacity: room.looked_at,
             split_capacity: room.split,
             max_split,
-            slices: materials.batches.as_ref().map_or(0, DrawBatches::slices),
-            batches,
+            slices: materials
+                .draw_batches
+                .as_ref()
+                .map_or(0, DrawBatches::slices),
+            draw_batches,
             mirrored: mirrors(view.view_projection) as u32,
             _padding: [0; 3],
         };
@@ -370,7 +373,7 @@ impl DrawStage {
         let buffers = slot
             .lod
             .get_or_insert_with(|| LodBuffers::new(preparing.device));
-        buffers.fit(preparing.device, &room, table_words, batches);
+        buffers.fit(preparing.device, &room, table_words, draw_batches);
         // The slice table behind the records, written again only when it or
         // where it goes changes.
         if !table.is_empty() {

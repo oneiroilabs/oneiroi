@@ -57,7 +57,7 @@ pub enum LodMethod {
 /// 4. `cs_look`, indirect from there, three records in a workgroup of
 ///    64 whose invocations each evaluate one of the points it looks at: how
 ///    fine each piece is drawn, whether it is seen at all, and which bucket
-///    of the same levels it goes into. A piece is not seen when it is
+///    of the same detail levels it goes into. A piece is not seen when it is
 ///    out of view, or when all of it faces away from the camera: surfaces
 ///    have one side, the one their normals point to.
 /// 5. `cs_buckets`, a workgroup per view with an invocation for every
@@ -125,14 +125,14 @@ impl LodShader {
     }
 
     /// The finest [`LodMethod::MeshShader`] draws.
-    pub const MESH_MAX_LEVEL: u32 = 6;
+    pub const MESH_MAX_DETAIL_LEVEL: u32 = 6;
 
     /// Into how many pieces a patch can be cut at most along each side.
     pub const MAX_SPLIT: u32 = 8;
 }
 
-/// The finest a patch can get: `2^MAX_LOD_LEVEL` steps along each side.
-pub const MAX_LOD_LEVEL: u32 = 7;
+/// The finest a patch can get: `2^MAX_DETAIL_LEVEL` steps along each side.
+pub const MAX_DETAIL_LEVEL: u32 = 7;
 
 /// How a surface drawn as fine as it appears is coloured, the `debug` of
 /// [`LodArgs`](super::LodArgs) as a choice.
@@ -285,11 +285,11 @@ fn constants(out: &mut String) {
         out,
         "const WORKGROUPS_PER_ROW: u32 = {WORKGROUPS_PER_ROW}u;
 const LOD_RECORD_WORDS: u32 = {LOD_RECORD_WORDS}u;
-const LOD_MAX_LEVEL: u32 = {MAX_LOD_LEVEL}u;
+const LOD_MAX_DETAIL_LEVEL: u32 = {MAX_DETAIL_LEVEL}u;
 const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
 const LOD_CORNER_BITS: u32 = {LOD_CORNER_BITS}u;
 const LOD_GRIDS: u32 = {LOD_GRIDS}u;
-const LOD_GRID_MAX_LEVEL: u32 = {LOD_GRID_MAX_LEVEL}u;
+const LOD_GRID_MAX_DETAIL_LEVEL: u32 = {LOD_GRID_MAX_DETAIL_LEVEL}u;
 const LOD_GRID_FIRST: u32 = {LOD_GRID_FIRST}u;
 const LOD_SPLIT_ARGS: u32 = {LOD_SPLIT_ARGS}u;
 const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
@@ -308,7 +308,7 @@ const LOD_CURSORS: u32 = {LOD_CURSORS}u;
 const LOD_BASES: u32 = {LOD_BASES}u;
 const LOD_MESH_FIRST: u32 = {LOD_MESH_FIRST}u;
 const LOD_SLICE_WORDS: u32 = {LOD_SLICE_WORDS}u;
-const LOD_BATCH_WORDS: u32 = {LOD_BATCH_WORDS}u;
+const LOD_DRAW_BATCH_WORDS: u32 = {LOD_DRAW_BATCH_WORDS}u;
 "
     );
 }

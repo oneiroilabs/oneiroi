@@ -42,8 +42,8 @@ pub const SCATTER_FADE: u64 = 12;
 pub const SCATTER_HEADER_WORDS: u64 = 16;
 
 /// Words of an item of either list: a cell of a base grid (element, cell,
-/// top level, unused) or a tile of 64 cells of one level of its tree (cell
-/// item, level, first cell, the part of the cell it is in).
+/// top tier, unused) or a tile of 64 cells of one tier of its tree (cell
+/// item, tier, first cell, the part of the cell it is in).
 pub const SCATTER_ITEM_WORDS: u64 = 4;
 
 /// Words of an element after the source and its recipe: the scale and the
@@ -56,7 +56,7 @@ pub fn scatter_words(source: &TypeInfo) -> u32 {
     source.words + DistributeRecipe::INFO.words + SCATTER_REFERENCE_WORDS
 }
 
-/// How many cells of one level of a tree a tile holds.
+/// How many cells of one tier of a tree a tile holds.
 pub const SCATTER_TILE: u32 = 64;
 
 /// The generator for points spread over `source`, a surface: the type of

@@ -9,7 +9,7 @@ use oneiroi_core::{
 };
 
 use super::{
-    LOD_BUCKETS, MAX_LOD_LEVEL,
+    LOD_BUCKETS, MAX_DETAIL_LEVEL,
     draw::{DrawMaterial, Images, OwnValues, PLACE_ROWS, PLACE_ROWS_SQUARE, SETTLE, vertex_output},
     lod::{LOD_DRAW_BINDINGS, declare_subs},
 };
@@ -21,7 +21,7 @@ pub const PIECE_WIDTH: u32 = 4096;
 pub const PIECE_TEXELS: u32 = 4;
 
 /// How many sizes of grids there are: `1 << size` cells each.
-pub const PIECE_SIZES: u32 = 2 * MAX_LOD_LEVEL + 1;
+pub const PIECE_SIZES: u32 = 2 * MAX_DETAIL_LEVEL + 1;
 
 /// How many draws there are: one for each of the [`PIECE_SIZES`], and one for each of the
 /// [`PIECE_GRIDS`].

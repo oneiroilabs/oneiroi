@@ -825,7 +825,7 @@ const MOST_PLACES: u64 = 1 << 19;
 ///
 /// Where the places of all points together would be more than [`MOST_PLACES`], the points
 /// are kept as outer places, in which the given ones are. References to such references only
-/// get more outer places, so however references are nested, there are three levels at most.
+/// get more outer places, so however references are nested, there are three lists at most.
 ///
 /// Only from what is known without a row, as the GPU has to be told how much it writes.
 fn references_to_references_total<const PLACES: bool>(inputs: &Inputs<'_>) -> ReferenceTotal {

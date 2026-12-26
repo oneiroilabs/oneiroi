@@ -48,8 +48,8 @@ use crate::textures::{Textures, wake};
 /// How many steps every piece of a line is drawn with.
 const LINE_STEPS: u32 = 64;
 
-/// A patch of a surface gets at most `2^MAX_LEVEL` steps along a side.
-const MAX_LEVEL: u32 = 6;
+/// A patch of a surface gets at most `2^MAX_DETAIL_LEVEL` steps along a side.
+const MAX_DETAIL_LEVEL: u32 = 6;
 
 /// How far a surface may be off in the sun's shadow map, in its texels:
 /// more than on screen, since a shadow is blurred over a few anyway.
@@ -599,7 +599,7 @@ impl Shot {
             // A surface gets as much detail as there is to see of it.
             auto: Some(AutoDetail {
                 error: AutoDetail::ERROR,
-                max_level: MAX_LEVEL,
+                max_detail_level: MAX_DETAIL_LEVEL,
                 viewport: AutoDetail::area(
                     (pipeline.bounds.2, pipeline.bounds.3),
                     viewport.scale_factor().max(1.0) * strain,

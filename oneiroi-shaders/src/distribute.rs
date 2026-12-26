@@ -11,7 +11,7 @@ use oneiroi_core::{
 use super::draw::declare_elements;
 
 /// How many words [`probe_distribute`] writes for a point: where it is in
-/// the tree (group, element, base cell, level and cell), then its
+/// the tree (group, element, base cell, tier and cell), then its
 /// position, tangent and normal.
 pub const DISTRIBUTE_PROBE_WORDS: u32 = 18;
 
@@ -133,8 +133,8 @@ fn cs_probe(@builtin(global_invocation_id) invocation: vec3<u32>) {{
             base[axis] = rest % measure.base[axis];
             rest /= measure.base[axis];
         }}
-        for (var level = 0u; level <= measure.deepest; level++) {{
-            let side = 1u << level;
+        for (var tier = 0u; tier <= measure.deepest; tier++) {{
+            let side = 1u << tier;
             var count = 1u;
             for (var axis = 0u; axis < DISTRIBUTE_DIMS; axis++) {{
                 count *= side;
@@ -146,7 +146,7 @@ fn cs_probe(@builtin(global_invocation_id) invocation: vec3<u32>) {{
                     cell[axis] = left % side;
                     left /= side;
                 }}
-                let id = DistributeId(group.x, group.y, base, level, cell);
+                let id = DistributeId(group.x, group.y, base, tier, cell);
                 let candidate = distribute_candidate(index, measure, id, args.seed, args.strategy, args.jitter);
                 if (!candidate.kept) {{
                     continue;
@@ -162,7 +162,7 @@ fn cs_probe(@builtin(global_invocation_id) invocation: vec3<u32>) {{
                 probe_write(at + 2u, base.x);
                 probe_write(at + 3u, base.y);
                 probe_write(at + 4u, base.z);
-                probe_write(at + 5u, level);
+                probe_write(at + 5u, tier);
                 probe_write(at + 6u, cell.x);
                 probe_write(at + 7u, cell.y);
                 probe_write(at + 8u, cell.z);

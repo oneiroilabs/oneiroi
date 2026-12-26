@@ -28,6 +28,7 @@ and in what artists read.
 | Node | Takes inputs and gives outputs, like Circle or Sweep |
 | Input, output | What a node takes, and what it gives |
 | Pin | An input or an output of a node on the screen |
+| Heading | A title over some inputs of a node, which folds them |
 | Link | Hands an output to an input |
 | Parameter | An input of a whole graph, which can be set from outside |
 | Library | All graphs of a file, with the light around them |
@@ -129,6 +130,8 @@ and in what artists read.
 | Likeness | What values must have in common to be in one draw group |
 | Preview renderer | `oneiroi-render`: our sun, sky, shadow map and tonemapper |
 | Detail | How finely something is drawn. The code shortens it to `Lod` |
+| Detail level | How often the steps of a grid are doubled along one side: 3 is 8 steps |
+| Draw batch | Slices with the same pipeline and images, which take one draw together |
 | Step | One division of a patch when it is drawn |
 | Piece | What a patch is cut into, to be drawn |
 | Bucket | Pieces with the same number of steps |
