@@ -99,7 +99,7 @@ pub(super) struct BlockWork {
     pub(super) units: u32,
     /// Of the block.
     pub(super) clusters: u32,
-    pub(super) chunks: u32,
+    pub(super) sections: u32,
     /// If its places are in places themselves.
     pub(super) outer: Option<OuterWork>,
     /// See [`EachWork::finishes`].
@@ -111,7 +111,7 @@ pub(super) struct OuterWork {
     /// How many outer places there are.
     pub(super) outer: u32,
     /// How many times 64 units are in each.
-    pub(super) groups: u32,
+    pub(super) clusters: u32,
     /// How many rows the block has.
     pub(super) rows: u32,
 }
@@ -169,7 +169,7 @@ pub(super) struct View {
     /// [`MATERIAL_BINDING`](oneiroi_shaders::MATERIAL_BINDING), and
     /// what was last written into it.
     pub(super) table: Option<wgpu::Buffer>,
-    pub(super) written: Vec<super::material::ConstantRef>,
+    pub(super) written: Vec<super::material::ValueRef>,
     pub(super) material_bound: Bound<super::material::MaterialBindKey>,
     /// One for every batch of its slices, see [`DrawStage::use_slices`](super::DrawStage::use_slices).
     pub(super) batches_bound: Vec<Bound<super::slices::BatchBindKey>>,

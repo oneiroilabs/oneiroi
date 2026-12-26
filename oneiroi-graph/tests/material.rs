@@ -110,7 +110,7 @@ fn tube(set: bool) -> (Graph, Nodes) {
 }
 
 /// Lowers `graph` into `engine`, runs it, and gives the program and the
-/// values of the constants of every material, in the order the shader
+/// values of the values of every material, in the order the shader
 /// reads them, as words.
 fn run(engine: &mut Engine, graph: &Graph) -> (ProgramId, Vec<Vec<Vec<u32>>>) {
     let program = lower(graph, engine.programs()).unwrap();
@@ -118,12 +118,12 @@ fn run(engine: &mut Engine, graph: &Graph) -> (ProgramId, Vec<Vec<Vec<u32>>>) {
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     let program = engine.programs().get(id);
-    let constants = program
+    let values = program
         .materials
         .iter()
         .map(|material| {
             material
-                .constants
+                .values
                 .iter()
                 .map(|output| {
                     let name = &program.outputs[*output as usize].name;
@@ -132,7 +132,7 @@ fn run(engine: &mut Engine, graph: &Graph) -> (ProgramId, Vec<Vec<Vec<u32>>>) {
                 .collect()
         })
         .collect();
-    (id, constants)
+    (id, values)
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn setting_a_material_adds_no_work_and_keeps_the_shape() {
     assert_eq!(surface(&bare), surface(&drawn));
     assert_eq!(bare.outputs[0].material, None);
     assert_eq!(drawn.outputs[0].material, Some(0));
-    // The constants of the material come behind it, and only along with it.
+    // The values of the material come behind it, and only along with it.
     assert_eq!(bare.outputs.len(), 1);
     assert!(drawn.outputs[1..].iter().all(|output| output.hidden));
 
@@ -166,7 +166,7 @@ fn setting_a_material_adds_no_work_and_keeps_the_shape() {
 fn the_shader_is_valid_and_reads_what_was_linked() {
     let mut engine = Engine::default();
     let (graph, _) = tube(true);
-    let (id, constants) = run(&mut engine, &graph);
+    let (id, values) = run(&mut engine, &graph);
     let program = engine.programs().get(id);
     let material = program.material(0).unwrap();
     validate(&material.wgsl).unwrap();
@@ -185,16 +185,16 @@ fn the_shader_is_valid_and_reads_what_was_linked() {
     // the alpha, cutoff, metallic, roughness, reflectance, emissive and
     // occlusion typed in or left at their defaults.
     let words = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    assert_eq!(constants[0].len(), 13);
-    assert_eq!(constants[0][0], words(&[4.0]));
-    assert_eq!(constants[0][3], words(&[0.0]));
-    assert_eq!(constants[0][4], words(&[0.1, 0.2, 0.3]));
-    assert_eq!(constants[0][5], words(&[0.9, 0.8, 0.7]));
-    assert_eq!(constants[0][9], words(&[0.75]));
+    assert_eq!(values[0].len(), 13);
+    assert_eq!(values[0][0], words(&[4.0]));
+    assert_eq!(values[0][3], words(&[0.0]));
+    assert_eq!(values[0][4], words(&[0.1, 0.2, 0.3]));
+    assert_eq!(values[0][5], words(&[0.9, 0.8, 0.7]));
+    assert_eq!(values[0][9], words(&[0.75]));
 }
 
 #[test]
-fn a_value_typed_in_changes_a_constant_and_no_shader() {
+fn a_value_typed_in_changes_a_material_value_and_no_shader() {
     let programs = ProgramSet::default();
     let (mut graph, nodes) = tube(true);
     let before = lower(&graph, &programs).unwrap();
@@ -206,7 +206,7 @@ fn a_value_typed_in_changes_a_constant_and_no_shader() {
     let after = lower(&graph, &programs).unwrap();
     assert_eq!(after.materials[0].structure, before.materials[0].structure);
     assert_eq!(after.materials[0].wgsl, before.materials[0].wgsl);
-    // The program is another one, which gives other constants.
+    // The program is another one, which gives other values.
     assert_ne!(after.hash, before.hash);
 
     // A setting or a node linked in instead makes another shader.
@@ -491,7 +491,7 @@ fn shapes_of_several_materials_are_joined_once_and_drawn_in_slices() {
         &program.materials[red as usize],
     );
     assert_ne!(noise.structure, red.structure);
-    // Red is a constant: its shader reads no noise.
+    // Red is a value: its shader reads no noise.
     assert!(noise.wgsl.contains("noise_pixels("));
     assert!(!red.wgsl.contains("noise_pixels("));
 
@@ -646,7 +646,7 @@ fn a_material_set_on_slices_draws_all_of_them() {
     assert_eq!(green.len(), 1);
     assert_eq!(green[0].0, None);
     let material = program.materials[green[0].1.unwrap() as usize].wgsl.clone();
-    assert!(material.contains("material_constant"));
+    assert!(material.contains("material_value"));
 }
 
 #[test]
@@ -679,11 +679,11 @@ fn a_material_set_in_a_graph_comes_out_of_it() {
     assert_eq!(outer_program.visible_outputs().count(), 1);
 
     // The scale the outer graph gives is what the material reads.
-    let constants = outer_material.constants.clone();
+    let values = outer_material.values.clone();
     let mut instance = engine.instantiate(outer);
     engine.evaluate([&mut instance]);
     let program = engine.programs().get(outer);
-    let scale = &program.outputs[constants[0] as usize].name;
+    let scale = &program.outputs[values[0] as usize].name;
     assert_eq!(engine.read::<f32>(&instance, scale).unwrap(), [7.0]);
 }
 
@@ -762,7 +762,7 @@ fn standard_tube(base_color: [f32; 3]) -> (Graph, NodeId) {
 fn every_standard_material_of_the_same_settings_shares_its_shader() {
     let mut engine = Engine::default();
     let (graph, standard) = standard_tube([0.2, 0.4, 0.6]);
-    let (id, constants) = run(&mut engine, &graph);
+    let (id, values) = run(&mut engine, &graph);
     let material = engine.programs().get(id).material(0).unwrap().clone();
     validate(&material.wgsl).unwrap();
     // The shader compiled up front.
@@ -770,11 +770,11 @@ fn every_standard_material_of_the_same_settings_shares_its_shader() {
     assert_eq!(material.settings, settings);
     assert_eq!(material.wgsl, standard_material(&settings).wgsl);
     assert_eq!(material.structure, standard_material(&settings).structure);
-    // Every input but the settings is a constant, the choice of the mask too.
-    assert_eq!(constants[0].len(), 15);
+    // Every input but the settings is a value, the choice of the mask too.
+    assert_eq!(values[0].len(), 15);
     let words = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    assert_eq!(constants[0][0], words(&[0.2, 0.4, 0.6]));
-    assert_eq!(constants[0][12], vec![0]);
+    assert_eq!(values[0][0], words(&[0.2, 0.4, 0.6]));
+    assert_eq!(values[0][12], vec![0]);
 
     // Other values, a mask among them, the same shader.
     let (mut other, standard_other) = standard_tube([1.0, 0.0, 0.0]);
@@ -782,11 +782,11 @@ fn every_standard_material_of_the_same_settings_shares_its_shader() {
     other
         .set(standard_other, "tint", Value::F32(vec![0.1, 0.2, 0.3]))
         .unwrap();
-    let (other_id, other_constants) = run(&mut engine, &other);
+    let (other_id, other_values) = run(&mut engine, &other);
     let other = engine.programs().get(other_id).material(0).unwrap();
     assert_eq!(other.structure, material.structure);
-    assert_eq!(other_constants[0][12], vec![2]);
-    assert_eq!(other_constants[0][8], words(&[0.1, 0.2, 0.3]));
+    assert_eq!(other_values[0][12], vec![2]);
+    assert_eq!(other_values[0][8], words(&[0.1, 0.2, 0.3]));
 
     // A setting makes another one.
     let mut masked = graph.clone();
@@ -808,7 +808,7 @@ fn a_standard_material_takes_no_values_per_pixel() {
         (node, port.as_deref()),
         (Some(standard), Some("base_color"))
     );
-    // A value worked out on the graph is a constant like one typed in.
+    // A value worked out on the graph is a value like one typed in.
     let (mut graph, standard) = standard_tube([0.2, 0.4, 0.6]);
     let combine = graph.add("value.combine_xyz");
     graph.set(combine, "x", 0.5f32).unwrap();
@@ -994,7 +994,7 @@ fn a_triplanar_texture_reads_one_image_three_ways() {
     assert_eq!(material.wgsl.matches("material_sample(0u").count(), 3);
     assert!(material.wgsl.contains("input.rest_normal"));
 
-    // The size is a constant, the space part of the shader.
+    // The size is a value, the space part of the shader.
     let bigger = lower(&triplanar(0, 5.0), &programs).unwrap();
     assert_eq!(bigger.material(0).unwrap().structure, material.structure);
     let rest = lower(&triplanar(1, 2.0), &programs).unwrap();

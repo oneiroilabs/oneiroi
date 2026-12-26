@@ -134,7 +134,7 @@ const STEP: f32 = 1e-3;
 
 /// The deepest the tree under a cell of the base grid goes. The base grid
 /// keeps it shallow; this only bounds what a wrong input can ask for.
-pub const MAX_LEVEL: u32 = 16;
+pub const MAX_TIER: u32 = 16;
 
 /// How many cells the base grid of an element has at most along each of
 /// its parameters.
@@ -163,7 +163,7 @@ pub struct PointId {
     pub group: u32,
     pub element: u32,
     pub base: [u32; 3],
-    pub level: u32,
+    pub tier: u32,
     pub cell: [u32; 3],
 }
 
@@ -177,7 +177,7 @@ impl PointId {
             self.base[0],
             self.base[1],
             self.base[2],
-            self.level,
+            self.tier,
             self.cell[0],
             self.cell[1],
             self.cell[2],
@@ -348,7 +348,7 @@ fn base_cells(measure: &Measure, dims: u32, spacing: Spacing) -> [u32; 3] {
     cells
 }
 
-/// How deep the tree goes, and how many candidates of its deepest level
+/// How deep the tree goes, and how many candidates of its deepest tier
 /// are kept, for `wanted` candidates in a cell of the base grid.
 fn depth(wanted: f32, dims: u32) -> (u32, f32) {
     if wanted <= 1.0 {
@@ -356,14 +356,14 @@ fn depth(wanted: f32, dims: u32) -> (u32, f32) {
     }
     let children = (1u32 << dims) as f32;
     // Powers of two, exact in `f32` as in the shader.
-    let mut level = 1;
+    let mut tier = 1;
     let mut above = 1.0;
-    while level < MAX_LEVEL && above * children < wanted {
-        level += 1;
+    while tier < MAX_TIER && above * children < wanted {
+        tier += 1;
         above *= children;
     }
     let fraction = ((wanted - above) / (above * (children - 1.0))).clamp(0.0, 1.0);
-    (level, fraction)
+    (tier, fraction)
 }
 
 /// The recipe of `element`, which is element `index` of group `group`:
@@ -426,7 +426,7 @@ pub fn plan_all<D: Distributable>(
 }
 
 /// Every point of `elements`, which are in `groups`, spread as `settings`
-/// say. Points are ordered by element, then by level, then by cell.
+/// say. Points are ordered by element, then by tier, then by cell.
 pub fn distribute<D: Distributable>(
     elements: &[D],
     groups: &[Range<usize>],
@@ -462,8 +462,8 @@ pub fn spread<D: Distributable>(element: &Distributed<D>, points: &mut Vec<Point
             base_cell[axis] = rest % base[axis];
             rest /= base[axis];
         }
-        for level in 0..=recipe.deepest {
-            let side = 1u32 << level;
+        for tier in 0..=recipe.deepest {
+            let side = 1u32 << tier;
             for c in 0..side.pow(dims) {
                 let mut cell = [0u32; 3];
                 let mut rest = c;
@@ -472,21 +472,21 @@ pub fn spread<D: Distributable>(element: &Distributed<D>, points: &mut Vec<Point
                     rest /= side;
                 }
                 // The first child of a cell has the place of its parent.
-                if level > 0 && cell[..dims as usize].iter().all(|c| c & 1 == 0) {
+                if tier > 0 && cell[..dims as usize].iter().all(|c| c & 1 == 0) {
                     continue;
                 }
                 let id = PointId {
                     group: recipe.group,
                     element: recipe.element,
                     base: base_cell,
-                    level,
+                    tier,
                     cell,
                 };
                 let h = id.hash(recipe.seed);
-                if level == recipe.deepest && unit(pcg(h ^ 1)) >= recipe.fraction {
+                if tier == recipe.deepest && unit(pcg(h ^ 1)) >= recipe.fraction {
                     continue;
                 }
-                let local = place(cell, level, dims, h, recipe);
+                let local = place(cell, tier, dims, h, recipe);
                 let mut p = Vec3::ZERO;
                 for axis in 0..dims as usize {
                     p[axis] = ((base_cell[axis] as f32 + local[axis]) / base[axis] as f32)
@@ -508,17 +508,17 @@ pub fn spread<D: Distributable>(element: &Distributed<D>, points: &mut Vec<Point
 }
 
 /// Where in its cell of the base grid, in `0..1` along each parameter, the
-/// candidate of `cell` at `level` is.
-fn place(cell: [u32; 3], level: u32, dims: u32, hash: u32, recipe: &Recipe) -> Vec3 {
-    let size = 1.0 / (1u32 << level) as f32;
+/// candidate of `cell` at `tier` is.
+fn place(cell: [u32; 3], tier: u32, dims: u32, hash: u32, recipe: &Recipe) -> Vec3 {
+    let size = 1.0 / (1u32 << tier) as f32;
     let mut local = Vec3::ZERO;
     for axis in 0..dims as usize {
         let corner = cell[axis] as f32 * size;
         let random = unit(pcg(hash ^ (2 + axis as u32)));
         local[axis] = match recipe.strategy() {
             // Anywhere in the parent: every parent holds the candidates of
-            // all but its first child, so each level covers it evenly.
-            Strategy::Random => match level {
+            // all but its first child, so each tier covers it evenly.
+            Strategy::Random => match tier {
                 0 => random,
                 _ => (cell[axis] >> 1) as f32 * size * 2.0 + random * size * 2.0,
             },

@@ -9,13 +9,13 @@ use std::{
 
 use oneiroi_core::{node::NodeRegistry, program::ProgramId, types::TypeInfo};
 use oneiroi_graph::{
-    Carried, Context, EnvironmentImage, Graph, Input, Library, LibraryError, LowerError, NodeId,
+    Context, EnvironmentImage, Graph, Input, Library, LibraryError, LowerError, Member, NodeId,
     NodeKind,
     history::{History, Part},
 };
 use oneiroi_nodes::meta::MetaRegistry;
 
-use crate::{Host, NodeView};
+use crate::{Host, NodeInfo};
 
 mod graphs;
 mod handles;
@@ -67,12 +67,12 @@ pub struct Document<H> {
     /// How the nodes of the current graph are shown, made when it is asked
     /// for. An edit which changes only values keeps it, see
     /// [`Document::graph_for_value`], any other forgets it.
-    views: OnceCell<HashMap<NodeId, NodeView>>,
-    /// What the outputs of the nodes carry, kept like `views`.
-    carried: OnceCell<HashMap<NodeId, Vec<(String, Vec<Carried>)>>>,
-    /// What can be added to the current graph, kept like `views`.
+    infos: OnceCell<HashMap<NodeId, NodeInfo>>,
+    /// What the outputs of the nodes carry, kept like `infos`.
+    carried: OnceCell<HashMap<NodeId, Vec<(String, Vec<Member>)>>>,
+    /// What can be added to the current graph, kept like `infos`.
     palette: OnceCell<Vec<PaletteEntry>>,
-    /// Every graph and who uses it, kept like `views`.
+    /// Every graph and who uses it, kept like `infos`.
     graphs: OnceCell<Vec<GraphEntry>>,
     /// Finds out where gizmos are shown.
     probe: RefCell<Probe>,
@@ -124,7 +124,7 @@ impl<H: Host> Document<H> {
             meta,
             host,
             error: None,
-            views: OnceCell::new(),
+            infos: OnceCell::new(),
             carried: OnceCell::new(),
             palette: OnceCell::new(),
             graphs: OnceCell::new(),
@@ -175,7 +175,7 @@ impl<H: Host> Document<H> {
     }
 
     /// The graph which is being edited, for an edit which changes nothing a
-    /// [`NodeView`] says.
+    /// [`NodeInfo`] says.
     fn graph_unshown_mut(&mut self) -> &mut Graph {
         self.keep(Part::graph);
         self.library
@@ -184,35 +184,35 @@ impl<H: Host> Document<H> {
     }
 
     fn forget_views(&mut self) {
-        self.views.take();
+        self.infos.take();
         self.carried.take();
         self.palette.take();
         self.graphs.take();
     }
 
-    /// Makes the views of the input nodes of the open graph again and keeps all
+    /// Makes the infos of the input nodes of the open graph again and keeps all
     /// others, and what the outputs carry: finding that out lowers the
     /// graph once more, too much for every frame of a drag.
     fn remake_input_views(&mut self) {
-        let Some(mut views) = self.views.take() else {
+        let Some(mut infos) = self.infos.take() else {
             return;
         };
         for (id, node) in self.graph().nodes() {
             if matches!(node.kind, NodeKind::Input)
-                && let Some(view) = self.make_view(id)
+                && let Some(info) = self.make_info(id)
             {
-                views.insert(id, view);
+                infos.insert(id, info);
             }
         }
-        self.views = OnceCell::from(views);
+        self.infos = OnceCell::from(infos);
     }
 
     /// The graph which is being edited, to put a value into `input` of `node`. That
-    /// keeps the views of the nodes, unless the value takes the place of a link, or
+    /// keeps the infos of the nodes, unless the value takes the place of a link, or
     /// the type of the node is unknown, so its pins are the inputs set on it.
     fn graph_for_value(&mut self, node: NodeId, input: &str) -> &mut Graph {
         let linked = matches!(self.graph().input_of(node, input), Some(Input::Link { .. }));
-        let known = self.view(node).is_some_and(|view| view.known);
+        let known = self.info(node).is_some_and(|info| info.known);
         let ports_of_its_own = matches!(
             self.graph().node(node).map(|node| &node.kind),
             Some(NodeKind::Node(_) | NodeKind::Graph(_))

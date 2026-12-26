@@ -20,7 +20,7 @@ mod scatter;
 mod tests;
 
 pub use args::{
-    BLOCK_BINS, BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, CULL_WORDS,
+    BLOCK_BINS, BLOCK_CLEARED, BlockArgs, BlockSections, CLUSTER_COPIES, CLUSTER_WORDS, CULL_WORDS,
     CopyArgs, CullArgs, DrawArgs, LOD_BASES, LOD_BATCH_WORDS, LOD_BUCKETS, LOD_CLEARED,
     LOD_CORNER_BITS, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_DRAW_WORDS, LOD_DRAWS,
     LOD_GRID_CELLS, LOD_GRID_FIRST, LOD_GRID_MAX_LEVEL, LOD_GRIDS, LOD_LOOK_ARGS, LOD_LOOKED,
@@ -33,9 +33,10 @@ pub use args::{
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{
     Culled, DrawMaterial, DrawShader, HOST_LIGHT_GROUPS, IMAGE_SLOTS_BINDING, IMAGES_BINDING,
-    Images, Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING,
-    MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, block_clusters, clusters,
-    cull, cull_around, cull_blocks, cull_blocks_in_pieces, draw, draw_with, probe_surface,
+    Images, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING,
+    MATERIAL_PAGES_BINDING, MATERIALS_GROUP, OwnValues, SAMPLERS_BINDING, bake, block_clusters,
+    clusters, cull, cull_around, cull_blocks, cull_blocks_in_pieces, draw, draw_with,
+    probe_surface,
 };
 pub use grids::{Grid, GridChoice, Grids, GridsFor, Groups, NO_GRIDS};
 pub use lines::{NO_LINE_ROWS, draw_lines};

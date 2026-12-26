@@ -1,4 +1,4 @@
-//! Culling copies which are places of a block, whatever they are of: chunks of a block
+//! Culling copies which are places of a block, whatever they are of: sections of a block
 //! first, and then only as many copies as there is room for.
 
 use std::sync::{
@@ -11,7 +11,7 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, Grids, LOD_GRIDS,
+    BLOCK_CLEARED, BlockArgs, BlockSections, CLUSTER_COPIES, CLUSTER_WORDS, Grids, LOD_GRIDS,
     MOST_SEEN, NO_GRIDS, Sight, block_list_words,
 };
 
@@ -49,7 +49,7 @@ struct BlockShaders {
     dispatch_layout: wgpu::BindGroupLayout,
     find_layout: wgpu::BindGroupLayout,
     find_clusters: wgpu::ComputePipeline,
-    find_chunks: wgpu::ComputePipeline,
+    find_sections: wgpu::ComputePipeline,
     /// What finds the units in the end, `cs_units` or `cs_open`.
     units: wgpu::ComputePipeline,
     outer: Option<OuterShaders>,
@@ -62,7 +62,7 @@ struct BlockShaders {
 /// What there is only for places which are in places themselves.
 #[derive(Clone)]
 struct OuterShaders {
-    find_groups: wgpu::ComputePipeline,
+    find_inner: wgpu::ComputePipeline,
     write_rows: wgpu::ComputePipeline,
     outer: wgpu::ComputePipeline,
 }
@@ -70,7 +70,7 @@ struct OuterShaders {
 /// What a view needs to cull places of a block, besides its
 /// [`Culling`](super::cull::Culling).
 pub(super) struct Blocks {
-    /// The clusters of the block and of its chunks.
+    /// The clusters of the block and of its sections.
     clusters: wgpu::Buffer,
     /// What `clusters` were found of, with the place of the block in `opened`, and whether that was recorded. A view finds its
     /// own: that is a workgroup for 64 rows of a single block.
@@ -227,13 +227,13 @@ impl BlockShaders {
         let with_dispatch = [Some(&layout), Some(&dispatch_layout)];
         Self {
             find_clusters: pipeline(&find_module, &[Some(&find_layout)], "cs_clusters"),
-            find_chunks: pipeline(&find_module, &[Some(&find_layout)], "cs_chunks"),
+            find_sections: pipeline(&find_module, &[Some(&find_layout)], "cs_sections"),
             units: match outer {
                 false => pipeline(&blocks, &[Some(&layout)], "cs_units"),
                 true => pipeline(&blocks, &[Some(&layout)], "cs_open"),
             },
             outer: outer.then(|| OuterShaders {
-                find_groups: pipeline(&find_module, &[Some(&find_layout)], "cs_groups"),
+                find_inner: pipeline(&find_module, &[Some(&find_layout)], "cs_inner"),
                 write_rows: pipeline(&find_module, &[Some(&find_layout)], "cs_rows"),
                 outer: pipeline(&blocks, &with_dispatch, "cs_outer"),
             }),
@@ -270,11 +270,11 @@ impl BlockWork {
         pass.set_pipeline(&shaders.find_clusters);
         let (x, y) = wrapped(self.clusters, 1);
         pass.dispatch_workgroups(x, y, 1);
-        pass.set_pipeline(&shaders.find_chunks);
-        pass.dispatch_workgroups(self.chunks.div_ceil(64), 1, 1);
+        pass.set_pipeline(&shaders.find_sections);
+        pass.dispatch_workgroups(self.sections.div_ceil(64), 1, 1);
         if let (Some(work), Some(outer)) = (&self.outer, &shaders.outer) {
-            pass.set_pipeline(&outer.find_groups);
-            let (x, y) = wrapped(work.groups, 1);
+            pass.set_pipeline(&outer.find_inner);
+            let (x, y) = wrapped(work.clusters, 1);
             pass.dispatch_workgroups(x, y, 1);
             pass.set_pipeline(&outer.write_rows);
             pass.dispatch_workgroups(work.rows.div_ceil(64), 1, 1);
@@ -320,7 +320,7 @@ impl BlockWork {
                 };
                 pass.set_bind_group(1, &open.write, &[]);
                 pass.set_pipeline(&outer.outer);
-                let (x, y) = wrapped(work.outer.saturating_mul(work.groups), 64);
+                let (x, y) = wrapped(work.outer.saturating_mul(work.clusters), 64);
                 pass.dispatch_workgroups(x, y, 1);
             }
             BlockStep::Units => {
@@ -391,7 +391,7 @@ impl BlockStep {
 /// [`MOST_SEEN`], which all take time while only those with small copies are thinned out.
 fn units_listed(copied: &Copied<'_>) -> u32 {
     let block = copied.rows_each;
-    let units = (copied.count / block.max(1)).saturating_mul(BlockChunks::of(block).count);
+    let units = (copied.count / block.max(1)).saturating_mul(BlockSections::of(block).count);
     match copied.outer {
         None => units,
         Some(_) => units.min(copied.room.saturating_mul(2)).min(MOST_SEEN),
@@ -454,19 +454,22 @@ impl DrawStage {
         let index = preparing.index;
         let device = preparing.device;
         let block = copied.rows_each;
-        let chunks = BlockChunks::of(block);
+        let sections = BlockSections::of(block);
         let units = units_listed(copied);
         let clusters = block.div_ceil(CLUSTER_COPIES);
         let mut words = block_list_words(units, copied.room);
         let outer = copied.outer.map(|outer| {
-            let inner_units = outer.inner.saturating_mul(chunks.count);
-            let groups = inner_units.div_ceil(64);
+            let inner_units = outer.inner.saturating_mul(sections.count);
+            let inner_clusters = inner_units.div_ceil(64);
             let work = OuterWork {
                 outer: outer.count,
-                groups,
+                clusters: inner_clusters,
                 rows: block,
             };
-            let room = outer.count.saturating_mul(groups).min(MOST_OUTER_SEEN);
+            let room = outer
+                .count
+                .saturating_mul(inner_clusters)
+                .min(MOST_OUTER_SEEN);
             let list = words as u32;
             words += u64::from(room);
             (work, inner_units, room, list)
@@ -489,12 +492,12 @@ impl DrawStage {
             vertices: draw.vertices(),
             units,
             clusters,
-            chunks,
+            sections,
             outer_offset: copied.outer.map_or(0, |outer| outer.offset),
             outer: copied.outer.map_or(0, |outer| outer.count),
             inner: copied.outer.map_or(0, |outer| outer.inner),
             inner_units: outer.as_ref().map_or(0, |&(_, units, ..)| units),
-            inner_groups: outer.as_ref().map_or(0, |(work, ..)| work.groups),
+            inner_clusters: outer.as_ref().map_or(0, |(work, ..)| work.clusters),
             outer_list: outer.as_ref().map_or(0, |&(.., list)| list),
             outer_room: outer.as_ref().map_or(0, |&(.., room, _)| room),
             opened: opened_at,
@@ -510,8 +513,8 @@ impl DrawStage {
         let blocks = slot
             .blocks
             .get_or_insert_with(|| Blocks::new(device, pipelines));
-        let groups = outer.as_ref().map_or(0, |(work, ..)| work.groups);
-        blocks.fit(device, clusters + chunks.count + groups, words);
+        let inner_clusters = outer.as_ref().map_or(0, |(work, ..)| work.clusters);
+        blocks.fit(device, clusters + sections.count + inner_clusters, words);
         let opened = outer.as_ref().and(blocks.opened.clone());
         let of = copied.key.map(|key| (key, opened_at));
         if of.is_none() || blocks.of != of {
@@ -566,7 +569,7 @@ impl DrawStage {
             dispatches: blocks.dispatches.clone(),
             units,
             clusters,
-            chunks: chunks.count,
+            sections: sections.count,
             outer: outer.map(|(work, ..)| work),
             finishes: draw.is_fixed(),
         }

@@ -250,7 +250,7 @@ impl<'a> Scene<'a> {
                     lighting: Lighting::Unlit,
                     ..Default::default()
                 },
-                constants: &[],
+                values: &[],
                 images: &[],
             }),
         );
@@ -307,7 +307,7 @@ impl<'a> Scene<'a> {
                     detail,
                     slots: shape.slots,
                     min_pixels: 0.0,
-                    looks: &[],
+                    own_values: &[],
                     images: &[],
                 };
                 (self.drawable.placed(), DrawSource::Places(places))
@@ -1391,7 +1391,7 @@ fn places_of_a_block_are_drawn_like_their_copies() {
     let detail = (drawable.detail)(&shape);
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let perspective = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1);
-    // No whole clusters in a block, and then more than a chunk.
+    // No whole clusters in a block, and then more than a section.
     for (places, block, quads) in [
         (90, 810, false),
         (30, 3000, false),
@@ -1469,7 +1469,7 @@ fn places_in_places_are_drawn_like_places() {
     let detail = (drawable.detail)(&shape);
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let perspective = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1);
-    // More or fewer than 64 units in each, and more than one chunk.
+    // More or fewer than 64 units in each, and more than one section.
     for (outer, places, block, quads) in [
         (9, 10, 810, false),
         (3, 100, 300, true),

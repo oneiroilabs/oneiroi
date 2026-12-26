@@ -66,9 +66,9 @@ pub struct Complete(HashMap<usize, Weak<dyn Any + Send + Sync>>);
 impl Complete {
     /// What needs the same shaders as `instance` has this too, for as long as anything does.
     fn key(instance: &Placement) -> Arc<dyn Any + Send + Sync> {
-        match &instance.drawn.look {
-            Some(look) if instance.baked => look.baked.clone(),
-            Some(look) => look.look.clone(),
+        match &instance.drawn.likeness {
+            Some(likeness) if instance.baked => likeness.baked.clone(),
+            Some(likeness) => likeness.likeness.clone(),
             None => instance.drawn.clone(),
         }
     }

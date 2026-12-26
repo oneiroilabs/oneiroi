@@ -102,7 +102,7 @@ fn a_recipe_knows_how_many_points_there_may_be() {
 /// frame to the bit. Lowering it again takes the same ones away.
 #[test]
 fn more_density_only_adds_points() {
-    // A little more stays on the same deepest level, a lot more goes one
+    // A little more stays on the same deepest tier, a lot more goes one
     // deeper: both have to keep every point.
     let pairs = [(100.0, 110.0), (100.0, 230.0)];
     for (strategy, (from, to)) in [Strategy::Random, Strategy::Grid, Strategy::GridRandom]
@@ -191,13 +191,13 @@ fn as_many_points_as_asked_for() {
     );
 }
 
-/// A full level of the lattice on a plane two by one: the even base grid
+/// A full tier of the lattice on a plane two by one: the even base grid
 /// makes its cells square, every point is on the lattice, none is
 /// closer to another than a step, and a coarser lattice is part of it.
 #[test]
 fn the_lattice_is_even_and_nested() {
     let plane = Plane::new(2.0, 1.0);
-    // 256 per square metre is four levels below each of the two cells.
+    // 256 per square metre is four tiers below each of the two cells.
     let fine = one(plane, &settings(Strategy::Grid, 256.0));
     assert_eq!(fine.len(), 512);
     let step = 1.0 / 16.0;
@@ -261,7 +261,7 @@ fn choices_are_at_their_numbers() {
     }
 }
 
-/// Each level puts its candidates where its cells leave room: anywhere in
+/// Each tier puts its candidates where its cells leave room: anywhere in
 /// the parent but in the place of its first child, which the parent
 /// holds already. Placed in its own cell instead, a quarter of every
 /// cell would get fewer points, which counting by height can not see.
@@ -277,8 +277,8 @@ fn random_points_are_even_at_every_scale() {
         2,
     );
     let n = points.len() as f32;
-    for level in 1..=deepest {
-        let cells = (1u32 << level) as f32;
+    for tier in 1..=deepest {
+        let cells = (1u32 << tier) as f32;
         let mut kinds = [0usize; 4];
         for point in &points {
             let p = position(point) + Vec3::splat(0.5);
@@ -291,14 +291,14 @@ fn random_points_are_even_at_every_scale() {
         for count in kinds {
             assert!(
                 (count as f32 - n * 0.25).abs() < spread,
-                "level {level}: {kinds:?} of {n}"
+                "tier {tier}: {kinds:?} of {n}"
             );
         }
     }
 }
 
 /// Every part of where a point is goes into its hash: two candidates
-/// which share one, like the same cell on two levels, would otherwise be
+/// which share one, like the same cell on two tiers, would otherwise be
 /// moved alike and line up.
 #[test]
 fn every_part_of_an_id_changes_its_hash() {
@@ -306,7 +306,7 @@ fn every_part_of_an_id_changes_its_hash() {
         group: 3,
         element: 5,
         base: [1, 2, 0],
-        level: 4,
+        tier: 4,
         cell: [6, 9, 0],
     };
     let changed = [
@@ -324,7 +324,7 @@ fn every_part_of_an_id_changes_its_hash() {
             base: [1, 2, 1],
             ..id
         },
-        PointId { level: 5, ..id },
+        PointId { tier: 5, ..id },
         PointId {
             cell: [7, 9, 0],
             ..id

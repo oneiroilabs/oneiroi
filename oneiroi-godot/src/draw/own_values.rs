@@ -1,4 +1,4 @@
-//! The constants of the materials of values which are drawn as one, as an image: a
+//! The values of the materials of values which are drawn as one, as an image: a
 //! material of Godot reads no buffers.
 
 use godot::{
@@ -19,7 +19,7 @@ use crate::device::{
     uniform,
 };
 
-/// Every constant is four words, two in each texel, one constant behind the other. So a
+/// Every value is four words, two in each texel, one value behind the other. So a
 /// pixel reads two texels for each, and nothing says where they are.
 const GATHER: &str = "
 struct Gather {
@@ -31,9 +31,9 @@ struct Gather {
 }
 var<immediate> gather: Gather;
 @group(0) @binding(0) var<storage, read> arena: array<u32>;
-// The word each constant starts at.
+// The word each value starts at.
 @group(0) @binding(1) var<storage, read> starts: array<u32>;
-@group(0) @binding(2) var constants: texture_storage_2d<rgba16uint, write>;
+@group(0) @binding(2) var values: texture_storage_2d<rgba16uint, write>;
 
 fn store(texel: u32, first: u32) {
     // The last value of the arena may end before the four words do.
@@ -43,7 +43,7 @@ fn store(texel: u32, first: u32) {
         select(0u, arena[min(first + 1u, end - 1u)], first + 1u < end),
     );
     textureStore(
-        constants,
+        values,
         vec2<u32>(texel % WIDTH, texel / WIDTH),
         vec4<u32>(pair.x & 0xffffu, pair.x >> 16u, pair.y & 0xffffu, pair.y >> 16u),
     );
@@ -61,20 +61,20 @@ fn cs_gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
 }
 ";
 
-/// Makes the pass which copies constants, for all [`Looks`].
+/// Makes the pass which copies values, for all [`OwnValues`].
 pub(super) fn gather(rd: &mut Gd<RenderingDevice>) -> Result<Pass, ShaderError> {
     let wgsl = format!(
         "const WIDTH: u32 = {PIECE_WIDTH}u;\nconst WORKGROUPS_PER_ROW: u32 = {WORKGROUPS_PER_ROW}u;\n{GATHER}"
     );
-    let [gather] = pipelines::entries(rd, "constants", &wgsl, ["cs_gather"])?;
+    let [gather] = pipelines::entries(rd, "values", &wgsl, ["cs_gather"])?;
     Ok(gather)
 }
 
-/// The constants of the looks of a group, one look after the other. They are copied on
+/// The material values of a draw group, one after the other. They are copied on
 /// the device whenever they change, and never come from the CPU.
 #[derive(Default)]
-pub(super) struct Looks {
-    /// How many constants there is room for.
+pub(super) struct OwnValues {
+    /// How many values there is room for.
     room: u32,
     buffers: Option<(Rid, Rid)>,
     texture: Gd<Texture2Drd>,
@@ -84,12 +84,12 @@ pub(super) struct Looks {
     due: bool,
 }
 
-impl Looks {
+impl OwnValues {
     pub fn texture(&self) -> &Gd<Texture2Drd> {
         &self.texture
     }
 
-    /// Says where all constants start, to be copied with the next frame.
+    /// Says where all values start, to be copied with the next frame.
     pub fn set(&mut self, rd: &mut Gd<RenderingDevice>, starts: Vec<u32>) {
         self.due = !starts.is_empty();
         let count = starts.len() as u32;

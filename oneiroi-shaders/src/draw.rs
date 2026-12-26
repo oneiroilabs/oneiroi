@@ -49,13 +49,13 @@ const THIN: &str = include_str!("wgsl/thin.wgsl");
 const CLUSTER: &str = include_str!("wgsl/cluster.wgsl");
 const CLUSTER_FIND: &str = include_str!("wgsl/cluster_find.wgsl");
 const CLUSTER_SEEN: &str = include_str!("wgsl/cluster_seen.wgsl");
-const CHUNK_FIND: &str = include_str!("wgsl/chunk_find.wgsl");
+const SECTION_FIND: &str = include_str!("wgsl/section_find.wgsl");
 const BLOCKS: &str = include_str!("wgsl/blocks.wgsl");
 const BLOCK_UNITS: &str = include_str!("wgsl/block_units.wgsl");
 const BLOCK_OUTER: &str = include_str!("wgsl/block_outer.wgsl");
 const BLOCK_OPENED_ROWS: &str = include_str!("wgsl/block_opened_rows.wgsl");
 const BLOCK_OPENED_PLACES: &str = include_str!("wgsl/block_opened_places.wgsl");
-const BLOCK_GROUPS: &str = include_str!("wgsl/block_groups.wgsl");
+const BLOCK_INNER: &str = include_str!("wgsl/block_inner.wgsl");
 /// The lists of visible copies, see [`VISIBLE_HEADER`].
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
@@ -424,7 +424,7 @@ fn declare_placed(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
     // Which copy of the value it is.
     number: u32,
     // Which value it is.
-    look: u32,
+    own: u32,
 }}
 
 struct PlacedCopy {{
@@ -818,7 +818,7 @@ fn block_inputs(out: &mut String, row: &TypeInfo) {
     let _ = writeln!(
         out,
         "{FRUSTUM}
-struct BlockChunks {{
+struct BlockSections {{
     count: u32,
     rows: u32,
     share: f32,
@@ -848,12 +848,12 @@ struct BlockArgs {{
     outer: u32,
     inner: u32,
     inner_units: u32,
-    inner_groups: u32,
+    inner_clusters: u32,
     outer_list: u32,
     outer_room: u32,
     opened: u32,
     opened_at: u32,
-    @align(16) chunks: BlockChunks,
+    @align(16) sections: BlockSections,
 }}
 
 @group(0) @binding(1) var<uniform> args: BlockArgs;"
@@ -879,11 +879,11 @@ struct BlockArgs {{
 ///
 /// Places which are [in places themselves](oneiroi_core::types::CopyTotal::outer) have a
 /// shader of their own, with `outer`, and nobody else pays for it. It has `cs_outer`, a
-/// workgroup for each 64 of the outer places times [`BlockArgs::inner_groups`], and then
+/// workgroup for each 64 of the outer places times [`BlockArgs::inner_clusters`], and then
 /// `cs_open` by the arguments that wrote, instead of `cs_units`. Binding 7 are the rows of
 /// the view, room for [`BlockArgs::opened`] places and those of the block behind them.
 ///
-/// [`BlockArgs::inner_groups`]: super::BlockArgs::inner_groups
+/// [`BlockArgs::inner_clusters`]: super::BlockArgs::inner_clusters
 /// [`BlockArgs::opened`]: super::BlockArgs::opened
 pub fn cull_blocks(outer: bool) -> Result<String, ShaderError> {
     let units = match outer {
@@ -945,17 +945,17 @@ const MOST_SEEN: u32 = {MOST_SEEN}u;
     Ok(wgsl)
 }
 
-/// Finds the clusters of a block and then one around each of its chunks, which
+/// Finds the clusters of a block and then one around each of its sections, which
 /// [`cull_blocks`] looks at.
 ///
 /// Bound in group 0: bindings 0 to 2 are those of [`cull_blocks`], and 6 is where they go,
-/// [`CLUSTER_WORDS`](super::CLUSTER_WORDS) each, those of the chunks last.
+/// [`CLUSTER_WORDS`](super::CLUSTER_WORDS) each, those of the sections last.
 ///
 /// Entry points: `cs_clusters`, a workgroup for each cluster, wrapped at
-/// [`WORKGROUPS_PER_ROW`], and then `cs_chunks`, `ceil(chunks / 64)`.
+/// [`WORKGROUPS_PER_ROW`], and then `cs_sections`, `ceil(sections / 64)`.
 ///
 /// With `outer` it is for places which are in places themselves. Then there are also
-/// `cs_groups` after those, [`BlockArgs::inner_groups`](super::BlockArgs::inner_groups)
+/// `cs_inner` after those, [`BlockArgs::inner_clusters`](super::BlockArgs::inner_clusters)
 /// workgroups, wrapped as well, and `cs_rows`, `ceil(rows / 64)`, which writes the rows of
 /// the block into binding 7 of [`cull_blocks`].
 pub fn block_clusters(outer: bool) -> Result<String, ShaderError> {
@@ -968,12 +968,12 @@ pub fn block_clusters(outer: bool) -> Result<String, ShaderError> {
         "@group(0) @binding(6) var<storage, read_write> clusters: array<Cluster>;
 
 {CLUSTER_FIND}
-{CHUNK_FIND}"
+{SECTION_FIND}"
     );
     if outer {
         let _ = writeln!(
             wgsl,
-            "@group(0) @binding(7) var<storage, read_write> opened: array<u32>;\n\n{BLOCK_GROUPS}"
+            "@group(0) @binding(7) var<storage, read_write> opened: array<u32>;\n\n{BLOCK_INNER}"
         );
     }
     validate("block clusters", &wgsl)?;
@@ -1010,7 +1010,7 @@ pub fn draw(drawable: &Drawable) -> Result<DrawShader, ShaderError> {
 }
 
 /// [`draw`] with `material`, if it is given, instead of the plain colour
-/// of the preview. Only surfaces have materials. Its constants are bound
+/// of the preview. Only surfaces have materials. Its values are bound
 /// at binding [`MATERIAL_BINDING`], see `material_fragment`.
 pub fn draw_with(
     drawable: &Drawable,
@@ -1058,14 +1058,14 @@ pub fn draw_with(
 pub struct DrawMaterial<'a> {
     pub wgsl: &'a str,
     pub settings: MaterialSettings,
-    /// How many constants it reads.
-    pub constants: u32,
+    /// How many values it reads.
+    pub values: u32,
     /// How many images it reads, see
     /// [`Generated::textures`](oneiroi_core::material::Generated::textures).
     pub textures: u32,
     pub images: Images,
     /// What of it each value has of its own, see [`MATERIAL_BINDING`].
-    pub looks: Looks,
+    pub own_values: OwnValues,
     /// What lights it: WGSL of whoever draws, see [`HOST_LIGHT_GROUPS`].
     /// Without, it is drawn in its own colour, lit or not.
     pub host: Option<&'a str>,
@@ -1106,11 +1106,11 @@ pub const HOST_LIGHT_GROUPS: [u32; 2] = [MATERIALS_GROUP + 1, MATERIALS_GROUP + 
 /// of, and then where to read.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Looks {
+pub enum OwnValues {
     #[default]
     Same,
-    /// Where its constants are.
-    Constants,
+    /// Where its values are.
+    Values,
     /// Its images as well. Only with [`Images::Bindless`].
     Images,
 }
@@ -1120,45 +1120,45 @@ pub enum Looks {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Images {
     /// All images the host has are an array in [`MATERIALS_GROUP`], at
-    /// [`IMAGES_BINDING`], and the entries of the material's constants
+    /// [`IMAGES_BINDING`], and the entries of the material's values
     /// are followed by where in it each of its images is: the `x` of an
-    /// entry each, in their order. All pages constants are in are an
+    /// entry each, in their order. All pages values are in are an
     /// array in that group as well, at [`MATERIAL_PAGES_BINDING`].
     #[default]
     Bindless,
     /// The images of the material are bound with every draw of it, in
     /// group 0 from [`IMAGE_SLOTS_BINDING`] on, one binding each, and the
-    /// pages its constants are in from [`MATERIAL_PAGE_SLOTS_BINDING`] on,
+    /// pages its values are in from [`MATERIAL_PAGE_SLOTS_BINDING`] on,
     /// [`MATERIAL_PAGE_SLOTS`] of them. For devices without binding arrays.
     Slots,
 }
 
-/// Where a draw shader with a material finds its constants: a read-only
-/// `array<vec4<u32>>` in group 0, an entry for every constant of the
+/// Where a draw shader with a material finds its values: a read-only
+/// `array<vec4<u32>>` in group 0, an entry for every value of the
 /// material in the order it reads them, and for [`Images::Bindless`]
-/// where its images are. The entry of a constant is where it is: which
+/// where its images are. The entry of a value is where it is: which
 /// page it is in, of the array at [`MATERIAL_PAGES_BINDING`] or of the
 /// slots at [`MATERIAL_PAGE_SLOTS_BINDING`], and the word it starts at
 /// there; the shader reads the four from there on. The shader
-/// reads constants right where the graph left them, so a constant which
+/// reads values right where the graph left them, so a value which
 /// changes is never copied.
 ///
-/// With [`DrawMaterial::looks`] the words the constants start at follow behind all
+/// With [`DrawMaterial::own_values`] the words the values start at follow behind all
 /// of that, those of each value after those of the one before.
 pub const MATERIAL_BINDING: u32 = 11;
 
-/// Where all pages constants of materials are in are bound for
+/// Where all pages values of materials are in are bound for
 /// [`Images::Bindless`]: a partially bound `binding_array` of read-only
 /// `array<u32>`s in [`MATERIALS_GROUP`], behind the images. Not in group 0:
 /// it binds uniforms, which no group with a binding array may.
 pub const MATERIAL_PAGES_BINDING: u32 = IMAGES_BINDING + 1;
 
-/// Where the pages of the constants of the materials of a draw are bound
+/// Where the pages of the values of the materials of a draw are bound
 /// for [`Images::Slots`]: one read-only `array<u32>` each in group 0,
 /// [`MATERIAL_PAGE_SLOTS`] from here on.
 pub const MATERIAL_PAGE_SLOTS_BINDING: u32 = IMAGE_SLOTS_BINDING + MAX_MATERIAL_TEXTURES as u32;
 
-/// How many pages the constants of the materials of one draw may be in,
+/// How many pages the values of the materials of one draw may be in,
 /// without binding arrays: storage buffers are few, as few as 8 in a stage,
 /// and the fragments of a material may read two others.
 pub const MATERIAL_PAGE_SLOTS: u32 = 4;
@@ -1178,7 +1178,7 @@ pub const IMAGES_BINDING: u32 = SAMPLERS_BINDING + SAMPLERS;
 
 /// The group of what all materials read, in every draw shader with one: the
 /// samplers and images, see [`SAMPLERS_BINDING`] and [`IMAGES_BINDING`], and
-/// the pages of constants, see [`MATERIAL_PAGES_BINDING`]. For fragments only.
+/// the pages of values, see [`MATERIAL_PAGES_BINDING`]. For fragments only.
 pub const MATERIALS_GROUP: u32 = 1;
 
 /// What the vertex stage hands the fragment stage, and
@@ -1222,12 +1222,12 @@ fn material_place(out: ptr<function, VertexOutput>, position: vec3<f32>) {{}}
         );
         return;
     };
-    let (look, set_look) = match material.looks {
-        Looks::Constants | Looks::Images => (
-            "    @location(10) @interpolate(flat) look: u32,\n",
-            "    (*out).look = shape.look;\n",
+    let (own_values, set_own) = match material.own_values {
+        OwnValues::Values | OwnValues::Images => (
+            "    @location(10) @interpolate(flat) own: u32,\n",
+            "    (*out).own = shape.own;\n",
         ),
-        Looks::Same => ("", ""),
+        OwnValues::Same => ("", ""),
     };
     let _ = writeln!(
         out,
@@ -1238,7 +1238,7 @@ fn material_place(out: ptr<function, VertexOutput>, position: vec3<f32>) {{}}
     @location(7) @interpolate(flat) origin: vec3<f32>,
     @location(8) rest_normal: vec3<f32>,
     @location(9) meters: vec2<f32>,
-{look}}}
+{own_values}}}
 
 // Where it is shaded, if that is not where its point is.
 fn material_place(out: ptr<function, VertexOutput>, position: vec3<f32>) {{
@@ -1246,7 +1246,7 @@ fn material_place(out: ptr<function, VertexOutput>, position: vec3<f32>) {{
 }}
 
 fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<f32>, point: SurfacePoint) {{
-{set_look}    (*out).world = point.position;
+{set_own}    (*out).world = point.position;
     (*out).uv = uv;
     (*out).meters = surface_meters(shape, uv);"
     );
@@ -1295,13 +1295,13 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
     );
 }
 
-/// The fragment stage of a draw with a material: its constants, the
+/// The fragment stage of a draw with a material: its values, the
 /// interface, the material itself and `fs_main`, which lights what the
 /// material says the surface is.
 pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
-    let look = match material.looks {
-        Looks::Constants | Looks::Images => "    material_look = input.look;\n",
-        Looks::Same => "",
+    let own_values = match material.own_values {
+        OwnValues::Values | OwnValues::Images => "    material_own = input.own;\n",
+        OwnValues::Same => "",
     };
     let discard = match material.settings.alpha_mode {
         AlphaMode::Opaque => "",
@@ -1341,14 +1341,14 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
     };
     let _ = writeln!(
         out,
-        "{constants}
+        "{values}
 {images}
 {MATERIAL_INTERFACE}
 {light}
 {wgsl}
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
-{look}    let world = vec4<f32>(input.world, 1.0) * args.world;
+{own_values}    let world = vec4<f32>(input.world, 1.0) * args.world;
     let normal = world_normal(args.world, input.normal);
     var pixel: MaterialInput;
     pixel.world_position = world;
@@ -1364,7 +1364,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
 {discard}{shade}
 }}",
         wgsl = material.wgsl,
-        constants = material_constants(material),
+        values = material_values(material),
         images = material_images(material),
     );
     // What casts shadows only needs depth, and only a mask has to compute
@@ -1375,7 +1375,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
             "
 @fragment
 fn fs_depth(input: VertexOutput) {{
-{look}    let world = vec4<f32>(input.world, 1.0) * args.world;
+{own_values}    let world = vec4<f32>(input.world, 1.0) * args.world;
     let normal = world_normal(args.world, input.normal);
     var pixel: MaterialInput;
     pixel.world_position = world;
@@ -1393,13 +1393,13 @@ fn fs_depth(input: VertexOutput) {{
     }
 }
 
-/// How a draw shader reads the constants of its material where they are,
-/// see [`MATERIAL_BINDING`]: `fn material_constant(index)` of the
+/// How a draw shader reads the values of its material where they are,
+/// see [`MATERIAL_BINDING`]: `fn material_value(index)` of the
 /// material: the same for every pixel of a draw, so read once for all of
-/// them, and all the loads at once. Only with [`DrawMaterial::looks`] each pixel
+/// them, and all the loads at once. Only with [`DrawMaterial::own_values`] each pixel
 /// reads the ones of its value. And `fn material_image_at(image)`, where an image is
 /// in the array of all of them.
-fn material_constants(material: DrawMaterial<'_>) -> String {
+fn material_values(material: DrawMaterial<'_>) -> String {
     let pages = match material.images {
         Images::Bindless => format!(
             "struct MaterialPage {{
@@ -1445,36 +1445,36 @@ fn material_word(page: u32, at: u32) -> u32 {{
         "fn material_image_at(image: u32) -> u32 {{
     return material_table[{}u + image].x;
 }}",
-        material.constants
+        material.values
     );
     let own = |name: &str, stride: u32, skipped: u32| {
-        // Behind the entries of the constants and the images.
-        let first = material.constants
+        // Behind the entries of the values and the images.
+        let first = material.values
             + match material.images {
                 Images::Bindless => material.textures,
                 Images::Slots => 0,
             };
         format!(
             "fn {name}(index: u32) -> u32 {{
-    let at = material_look * {stride}u + {skipped}u + index;
+    let at = material_own * {stride}u + {skipped}u + index;
     return material_table[{first}u + at / 4u][at % 4u];
 }}"
         )
     };
-    let look = "// The value the pixel is of.
-var<private> material_look: u32;";
-    let (constants, textures) = (material.constants, material.textures);
-    let at = match material.looks {
-        Looks::Same => format!("{shared}\n{shared_image}"),
-        Looks::Constants => {
-            let at = own("material_at", constants, 0);
-            format!("{look}\n{at}\n{shared_image}")
+    let own_value = "// The value the pixel is of.
+var<private> material_own: u32;";
+    let (values, textures) = (material.values, material.textures);
+    let at = match material.own_values {
+        OwnValues::Same => format!("{shared}\n{shared_image}"),
+        OwnValues::Values => {
+            let at = own("material_at", values, 0);
+            format!("{own_value}\n{at}\n{shared_image}")
         }
-        // Those of the constants first, for each value.
-        Looks::Images => {
-            let at = own("material_at", constants + textures, 0);
-            let image_at = own("material_image_at", constants + textures, constants);
-            format!("{look}\n{at}\n{image_at}")
+        // Those of the values first, for each value.
+        OwnValues::Images => {
+            let at = own("material_at", values + textures, 0);
+            let image_at = own("material_image_at", values + textures, values);
+            format!("{own_value}\n{at}\n{image_at}")
         }
     };
     format!(
@@ -1483,10 +1483,10 @@ var<private> material_look: u32;";
 
 {at}
 
-// All four words, whatever the constant has: a material reads only the
-// ones its constant has, and the rest of the loads goes once this is
+// All four words, whatever the value has: a material reads only the
+// ones its value has, and the rest of the loads goes once this is
 // inlined, so that a single value costs a single load.
-fn material_constant(index: u32) -> vec4<f32> {{
+fn material_value(index: u32) -> vec4<f32> {{
     let page = material_table[index].x;
     let at = material_at(index);
     return bitcast<vec4<f32>>(vec4<u32>(
@@ -1500,32 +1500,32 @@ fn material_constant(index: u32) -> vec4<f32> {{
 }
 
 /// The shader a material is baked with, see
-/// [`BAKE_ENTRIES`](oneiroi_core::material::BAKE_ENTRIES): its `constants` in group
+/// [`BAKE_ENTRIES`](oneiroi_core::material::BAKE_ENTRIES): its `values` in group
 /// 0 at [`MATERIAL_BINDING`], its `textures` images bound one each from
 /// [`IMAGE_SLOTS_BINDING`] on, since the images it bakes into are among
 /// all the others, and the samplers in group [`MATERIALS_GROUP`] from
-/// [`SAMPLERS_BINDING`] on, the same as for drawing. Behind its constants
+/// [`SAMPLERS_BINDING`] on, the same as for drawing. Behind its values
 /// is one more, the period of its tile in `x`, see
 /// [`BakePlan::period`](oneiroi_core::material::BakePlan::period).
-pub fn bake(wgsl: &str, constants: u32, textures: u32) -> String {
+pub fn bake(wgsl: &str, values: u32, textures: u32) -> String {
     let images = material_images(DrawMaterial {
         wgsl,
         settings: Default::default(),
-        constants,
+        values,
         textures,
         images: Images::Slots,
-        looks: Looks::Same,
+        own_values: OwnValues::Same,
         host: None,
     });
     format!(
-        "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_constants: array<vec4<f32>>;
+        "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_values: array<vec4<f32>>;
 
-fn material_constant(index: u32) -> vec4<f32> {{
-    return material_constants[index];
+fn material_value(index: u32) -> vec4<f32> {{
+    return material_values[index];
 }}
 
 fn bake_period() -> f32 {{
-    return material_constants[{constants}u].x;
+    return material_values[{values}u].x;
 }}
 {images}
 {MATERIAL_INTERFACE}

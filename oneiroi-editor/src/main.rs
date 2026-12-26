@@ -20,7 +20,7 @@ use oneiroi_core::material::IMAGE;
 use oneiroi_core::node::Cardinality;
 use oneiroi_editor::curve_edit::CurveEdit;
 use oneiroi_editor::document::{
-    CurveDrawing, Document, Edit, Fields, NEW_PORT, NodeView, PaletteEntry, PortView, Side, Target,
+    CurveDrawing, Document, Edit, Fields, NEW_PORT, NodeInfo, PaletteEntry, PinInfo, Side, Target,
     parse_word,
 };
 use oneiroi_editor::environment::{self, ENVIRONMENT_EXTENSIONS, Light, STOPS};
@@ -88,7 +88,7 @@ impl PaneKind {
 }
 
 /// The headings of `inputs`, each once, in the order they come first.
-fn sections(inputs: &[PortView]) -> Vec<&'static str> {
+fn sections(inputs: &[PinInfo]) -> Vec<&'static str> {
     let mut sections = Vec::new();
     for input in inputs {
         if !sections.contains(&input.section) {
@@ -702,15 +702,15 @@ impl Editor {
     fn parse_docs(&mut self) {
         let mut shown = std::collections::HashSet::new();
         for (id, _) in self.document.graph().nodes() {
-            let Some(view) = self.document.view(id) else {
+            let Some(info) = self.document.info(id) else {
                 continue;
             };
-            shown.insert(node_tip(&view.title, &view.doc));
+            shown.insert(node_tip(&info.title, &info.doc));
             // The same tips as the graph shows, or they are never found.
-            for port in &view.inputs {
+            for port in &info.inputs {
                 shown.insert(self.document.input_tip(port));
             }
-            for port in &view.outputs {
+            for port in &info.outputs {
                 shown.insert(self.document.port_tip(port));
             }
         }
@@ -2022,18 +2022,18 @@ impl Editor {
                 .height(Fill);
 
         for (id, data) in document.graph().nodes() {
-            let Some(view) = document.view(id) else {
+            let Some(info) = document.info(id) else {
                 continue;
             };
             let displayed = document.displayed() == Some(id);
-            let broken = !view.known || document.error().is_some_and(|e| e.node == Some(id));
+            let broken = !info.known || document.error().is_some_and(|e| e.node == Some(id));
 
             let header = node_header(
                 container(
                     row![
                         tooltip(
-                            style::title(view.title.clone()),
-                            self.tip(|| node_tip(&view.title, &view.doc)),
+                            style::title(info.title.clone()),
+                            self.tip(|| node_tip(&info.title, &info.doc)),
                         )
                         .position(tooltip::Position::Top),
                         space::horizontal(),
@@ -2055,7 +2055,7 @@ impl Editor {
             );
 
             let mut pins = column![].spacing(style::NEAR);
-            for port in &view.inputs {
+            for port in &info.inputs {
                 let tip = self.tip(move || document.input_tip(port));
                 let missing = port.required && !data.inputs.contains_key(&port.name);
                 let label = style::body(port.label.clone());
@@ -2072,7 +2072,7 @@ impl Editor {
                         .align_left(Fill),
                 );
             }
-            for port in &view.outputs {
+            for port in &info.outputs {
                 let tip = self.tip(move || document.port_tip(port));
                 let label = container(style::body(port.label.clone()))
                     .padding(iced::Padding::ZERO.right(6));
@@ -2160,7 +2160,7 @@ impl Editor {
             .label("notes")
             .text_size(style::SMALL)
             .on_toggle(Message::EditNotes);
-        let Some((node, view)) = selected.and_then(|node| Some((node, self.document.view(node)?)))
+        let Some((node, info)) = selected.and_then(|node| Some((node, self.document.info(node)?)))
         else {
             // Without a node, what the graph says about itself where it is
             // used in another.
@@ -2185,15 +2185,15 @@ impl Editor {
         };
 
         let title = tooltip(
-            style::title(view.title.clone()),
-            self.tip(|| node_tip(&view.title, &view.doc)),
+            style::title(info.title.clone()),
+            self.tip(|| node_tip(&info.title, &info.doc)),
         )
         .position(tooltip::Position::Bottom);
         let mut rows =
             column![row![title, space::horizontal(), notes].align_y(Center)].spacing(style::GAP);
         if let Some(NodeKind::Join) = self.kind(node) {
             return container(scrollable(
-                self.inputs_of_join(node, view, rows)
+                self.inputs_of_join(node, info, rows)
                     .padding(iced::Padding::ZERO.right(style::SCROLLBAR)),
             ))
             .height(Fill)
@@ -2207,7 +2207,7 @@ impl Editor {
             .height(Fill)
             ._boxed();
         }
-        for section in sections(&view.inputs) {
+        for section in sections(&info.inputs) {
             // The first ones need no heading.
             if !section.is_empty() {
                 let folded = self.folded.contains(section);
@@ -2221,14 +2221,14 @@ impl Editor {
                     continue;
                 }
             }
-            for port in view.inputs.iter().filter(|port| port.section == section) {
+            for port in info.inputs.iter().filter(|port| port.section == section) {
                 rows = rows.push(self.input_row(node, port));
                 if self.edit_notes {
                     rows = rows.push(self.note_fields(node, Side::Input, port));
                 }
             }
         }
-        for port in &view.outputs {
+        for port in &info.outputs {
             // How it is made, small and only here.
             let exact = style::hint(self.document.exact(port));
             let label = row![style::body(port.label.clone()), exact]
@@ -2260,10 +2260,10 @@ impl Editor {
     fn inputs_of_join<'a>(
         &'a self,
         node: NodeId,
-        view: &NodeView,
+        info: &NodeInfo,
         mut rows: iced::widget::Column<Element<'a, Message>>,
     ) -> iced::widget::Column<Element<'a, Message>> {
-        let parts: Vec<_> = view
+        let parts: Vec<_> = info
             .inputs
             .iter()
             .filter(|port| port.name != NEW_PORT)
@@ -2369,7 +2369,7 @@ impl Editor {
 
     /// An input of `node`: what it is called, what it holds, and what else can be
     /// done with it.
-    fn input_row<'a>(&'a self, node: NodeId, port: &'a PortView) -> Element<'a, Message> {
+    fn input_row<'a>(&'a self, node: NodeId, port: &'a PinInfo) -> Element<'a, Message> {
         let key = (node, port.name.clone());
         let (stored, editable) = self
             .document
@@ -2665,7 +2665,7 @@ impl Editor {
         &self,
         node: NodeId,
         side: Side,
-        port: &oneiroi_editor::document::PortView,
+        port: &oneiroi_editor::document::PinInfo,
     ) -> Element<'_, Message> {
         let note = self.document.note(node, side, &port.name);
         let name = port.name.clone();

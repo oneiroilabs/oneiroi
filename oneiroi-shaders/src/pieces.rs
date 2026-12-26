@@ -10,7 +10,7 @@ use oneiroi_core::{
 
 use super::{
     LOD_BUCKETS, MAX_LOD_LEVEL,
-    draw::{DrawMaterial, Images, Looks, PLACE_ROWS, PLACE_ROWS_SQUARE, SETTLE, vertex_output},
+    draw::{DrawMaterial, Images, OwnValues, PLACE_ROWS, PLACE_ROWS_SQUARE, SETTLE, vertex_output},
     lod::{LOD_DRAW_BINDINGS, declare_subs},
 };
 
@@ -225,10 +225,10 @@ fn piece_source(index: u32) -> PieceCopy {{\n{source}\n}}\n\n{}",
     let material = DrawMaterial {
         wgsl: "",
         settings: MaterialSettings::default(),
-        constants: 0,
+        values: 0,
         textures: 0,
         images: Images::Slots,
-        looks: Looks::Constants,
+        own_values: OwnValues::Values,
         host: None,
     };
     vertex_output(out, drawable, element, false, Some(material));

@@ -1,12 +1,12 @@
-// Puts a cluster around all clusters of each chunk of a block, behind those.
+// Puts a cluster around all clusters of each section of a block, behind those.
 @compute @workgroup_size(64)
-fn cs_chunks(@builtin(global_invocation_id) id: vec3<u32>) {
-    let chunk = id.x;
-    if (chunk >= args.chunks.count) {
+fn cs_sections(@builtin(global_invocation_id) id: vec3<u32>) {
+    let section = id.x;
+    if (section >= args.sections.count) {
         return;
     }
-    let each = args.chunks.rows / CLUSTER_COPIES;
-    let first = chunk * each;
+    let each = args.sections.rows / CLUSTER_COPIES;
+    let first = section * each;
     let end = min(first + each, args.clusters);
     var low = vec3<f32>(3e38);
     var high = vec3<f32>(-3e38);
@@ -20,7 +20,7 @@ fn cs_chunks(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if (largest < 0.0) {
-        clusters[args.clusters + chunk] = Cluster(vec3<f32>(0.0), -1.0, 0.0);
+        clusters[args.clusters + section] = Cluster(vec3<f32>(0.0), -1.0, 0.0);
         return;
     }
     let center = low * 0.5 + high * 0.5;
@@ -31,5 +31,5 @@ fn cs_chunks(@builtin(global_invocation_id) id: vec3<u32>) {
             radius = max(radius, distance(center, cluster.center) + cluster.radius);
         }
     }
-    clusters[args.clusters + chunk] = Cluster(center, radius * 1.001, largest);
+    clusters[args.clusters + section] = Cluster(center, radius * 1.001, largest);
 }

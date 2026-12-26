@@ -35,7 +35,7 @@ fn opened_place(at: u32, texel: u32, value: vec4<f32>) {
 fn unit_entry(unit: u32) -> u32 {
     let outer = unit / args.inner_units;
     let within = unit - outer * args.inner_units;
-    let inner = within / args.chunks.count;
+    let inner = within / args.sections.count;
     let place = place_at(outer, inner);
     let at = atomicAdd(&work.opened, 1u);
     if (at >= args.opened) {
@@ -64,7 +64,7 @@ fn unit_of(entry: u32) -> Unit {
     let unit = opened[args.opened_at + args.opened * PLACE_WORDS + entry];
     let outer = unit / args.inner_units;
     let within = unit - outer * args.inner_units;
-    let inner = within / args.chunks.count;
-    let chunk = within - inner * args.chunks.count;
-    return Unit(unit, chunk, entry, place_at(outer, inner));
+    let inner = within / args.sections.count;
+    let section = within - inner * args.sections.count;
+    return Unit(unit, section, entry, place_at(outer, inner));
 }

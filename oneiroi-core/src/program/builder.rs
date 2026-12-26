@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    material::{BakePlan, ConstantKind, MaterialDecl, MaterialSettings, TextureDecl},
+    material::{BakePlan, MaterialDecl, MaterialSettings, TextureDecl, ValueKind},
     node::{Cardinality, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
     program::{
         Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, SlotDecl,
@@ -824,33 +824,33 @@ impl ProgramBuilder {
     }
 
     /// Adds a material outputs can be drawn with, whose shader reads the
-    /// values of `constants`, single values of a [kind](ConstantKind)
-    /// each, and the images `textures`. The constants become hidden
+    /// values of `values`, single values of a [kind](ValueKind)
+    /// each, and the images `textures`. The values become hidden
     /// outputs, behind all others.
     pub fn material(
         &mut self,
         wgsl: Arc<str>,
         structure: u64,
         settings: MaterialSettings,
-        constants: &[SlotId],
+        values: &[SlotId],
         textures: &[TextureDecl],
     ) -> u32 {
-        ("material", structure, constants, textures).hash(&mut self.hasher);
+        ("material", structure, values, textures).hash(&mut self.hasher);
         debug_assert!(
-            constants
+            values
                 .iter()
-                .all(|slot| ConstantKind::of(&self.slot_type(*slot)).is_some())
+                .all(|slot| ValueKind::of(&self.slot_type(*slot)).is_some())
         );
         self.materials.push((
             MaterialDecl {
                 wgsl,
                 structure,
                 settings,
-                constants: Box::new([]),
+                values: Box::new([]),
                 textures: textures.into(),
                 bake: None,
             },
-            constants.to_vec(),
+            values.to_vec(),
         ));
         self.materials.len() as u32 - 1
     }
@@ -864,15 +864,15 @@ impl ProgramBuilder {
 
     pub fn finish(mut self) -> Program {
         let mut materials = Vec::with_capacity(self.materials.len());
-        for (index, (mut material, constants)) in
+        for (index, (mut material, values)) in
             std::mem::take(&mut self.materials).into_iter().enumerate()
         {
-            material.constants = constants
+            material.values = values
                 .into_iter()
                 .enumerate()
-                .map(|(constant, slot)| {
+                .map(|(value, slot)| {
                     self.outputs.push(OutputDecl {
-                        name: format!("#material{index}.{constant}"),
+                        name: format!("#material{index}.{value}"),
                         slot,
                         material: None,
                         hidden: true,

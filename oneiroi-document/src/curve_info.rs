@@ -13,7 +13,7 @@ const FEWEST: usize = 2;
 /// Where a curve is drawn: the part of the plane which is shown, and the pixels it is
 /// shown in, from the top left.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CurveView {
+pub struct CurveInfo {
     /// The lowest and highest `x` and `y`.
     pub min: Vec2,
     pub max: Vec2,
@@ -22,7 +22,7 @@ pub struct CurveView {
     scale: f32,
 }
 
-impl CurveView {
+impl CurveInfo {
     /// `x` from `0` to `1` and `y` from `0` to `1`, and more where a point lies beyond
     /// them.
     pub fn new(points: &[Vec2], size: Vec2, scale: f32) -> Self {
@@ -64,7 +64,7 @@ impl CurveView {
             .map(|(index, _)| index)
     }
 
-    /// The point somebody drags to `position`, from the view in which the drag began. The
+    /// The point somebody drags to `position`, from the info with which the drag began. The
     /// graph grows with a point beyond it, and in the larger one the same movement would
     /// be further each time. Its `x` stays in `0..=1`, where the curve
     /// is read: further along a sweep than its end is nothing.
@@ -99,29 +99,29 @@ mod tests {
     fn a_point_is_drawn_where_it_is_picked() {
         let points = [Vec2::new(0.0, -1.0), Vec2::new(1.0, 2.0)];
         for scale in [1.0, 2.0] {
-            let view = CurveView::new(&points, Vec2::new(220.0, 120.0) * scale, scale);
+            let info = CurveInfo::new(&points, Vec2::new(220.0, 120.0) * scale, scale);
             // Beyond `0..=1` it shows more.
-            assert_eq!((view.min, view.max), (points[0], points[1]));
+            assert_eq!((info.min, info.max), (points[0], points[1]));
             for point in [Vec2::ZERO, Vec2::new(0.25, 1.5), Vec2::new(1.0, -1.0)] {
-                assert!(view.to_plane(view.to_screen(point)).distance(point) < 1e-5);
+                assert!(info.to_plane(info.to_screen(point)).distance(point) < 1e-5);
             }
             // Up is up.
-            assert!(view.to_screen(Vec2::Y).y < view.to_screen(Vec2::ZERO).y);
-            let near = view.to_screen(points[1]) - Vec2::new(5.0, 0.0) * scale;
-            assert_eq!(view.picked(&points, near), Some(1));
-            assert_eq!(view.picked(&points, near - Vec2::X * 5.0 * scale), None);
+            assert!(info.to_screen(Vec2::Y).y < info.to_screen(Vec2::ZERO).y);
+            let near = info.to_screen(points[1]) - Vec2::new(5.0, 0.0) * scale;
+            assert_eq!(info.picked(&points, near), Some(1));
+            assert_eq!(info.picked(&points, near - Vec2::X * 5.0 * scale), None);
         }
     }
 
     #[test]
     fn points_are_added_in_order_and_two_stay() {
         let mut points = vec![Vec2::ZERO, Vec2::ONE];
-        let view = CurveView::new(&points, Vec2::new(220.0, 120.0), 1.0);
+        let info = CurveInfo::new(&points, Vec2::new(220.0, 120.0), 1.0);
         let middle = Vec2::new(0.5, 0.25);
-        assert_eq!(view.add(&mut points, view.to_screen(middle)), 1);
+        assert_eq!(info.add(&mut points, info.to_screen(middle)), 1);
         assert!(points[1].distance(middle) < 1e-5);
         // Beyond the end it is at the end.
-        assert_eq!(view.add(&mut points, Vec2::new(500.0, 60.0)), 3);
+        assert_eq!(info.add(&mut points, Vec2::new(500.0, 60.0)), 3);
         assert_eq!(points[3].x, 1.0);
         assert!(remove_point(&mut points, 3));
         assert!(remove_point(&mut points, 0));

@@ -88,7 +88,7 @@ impl ImageId {
 pub const MAX_IMAGES: u32 = 1 << 14;
 
 /// What a device needs to keep all images of materials in one array, and
-/// the pages of their constants in another: ask for them where the adapter
+/// the pages of their values in another: ask for them where the adapter
 /// has them. Without, images and pages are bound with every draw.
 pub const IMAGE_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
     .union(wgpu::Features::BUFFER_BINDING_ARRAY)
@@ -97,7 +97,7 @@ pub const IMAGE_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
     .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
 
 /// How the shaders of `device` get at the images of materials and the
-/// pages of their constants: in arrays if it has binding arrays of
+/// pages of their values: in arrays if it has binding arrays of
 /// textures and buffers, else bound with every draw.
 pub fn image_access(device: &wgpu::Device) -> Access {
     match device.features().contains(IMAGE_FEATURES) && image_count(device) > 0 {
@@ -106,20 +106,20 @@ pub fn image_access(device: &wgpu::Device) -> Access {
     }
 }
 
-/// At most how many pages constants of materials are read from a device
+/// At most how many pages values of materials are read from a device
 /// with binding arrays keeps in the array of every draw with a material:
 /// as many as the executor has.
 pub const MAX_MATERIAL_PAGES: u32 = crate::MAX_PAGES;
 
 /// How many images the array has room for on `device`.
 fn image_count(device: &wgpu::Device) -> u32 {
-    // The array shares the limit with the pages of constants and the few
+    // The array shares the limit with the pages of values and the few
     // other textures of a stage.
     let limit = device.limits().max_binding_array_elements_per_shader_stage;
     MAX_IMAGES.min(limit.saturating_sub(16 + page_count(device)))
 }
 
-/// How many pages the array of pages of constants has room for on
+/// How many pages the array of pages of values has room for on
 /// `device`.
 pub(crate) fn page_count(device: &wgpu::Device) -> u32 {
     let limit = device.limits().max_binding_array_elements_per_shader_stage;
@@ -128,7 +128,7 @@ pub(crate) fn page_count(device: &wgpu::Device) -> u32 {
 
 /// The layout of [`MATERIALS_GROUP`](oneiroi_shaders::MATERIALS_GROUP) on
 /// `device`: a sampler for every way an image is read, and the array of
-/// images and the array of pages of constants for [`Access::Bindless`]. The
+/// images and the array of pages of values for [`Access::Bindless`]. The
 /// same for every device of the same features, so that pipelines made with one
 /// made elsewhere take the bind group of any.
 pub(crate) fn materials_layout(device: &wgpu::Device, access: Access) -> wgpu::BindGroupLayout {

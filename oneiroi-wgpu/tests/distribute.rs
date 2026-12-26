@@ -162,7 +162,7 @@ fn recipes_alike<S: Distributable>(
             );
         }
         // The fraction is what is left over of the wanted candidates past
-        // the levels above, so it moves several times as much as the
+        // the tiers above, so it moves several times as much as the
         // stretch. It only decides the few candidates whose rank falls in
         // between.
         let (a, b) = (gpu.fraction, cpu.fraction);
@@ -310,7 +310,7 @@ fn probed<S: Surface + Distributable>(
                 group: w[0],
                 element: w[1],
                 base: [w[2], w[3], w[4]],
-                level: w[5],
+                tier: w[5],
                 cell: [w[6], w[7], w[8]],
             },
             position: vec3(&w[9..12]),

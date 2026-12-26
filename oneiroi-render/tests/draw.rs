@@ -15,10 +15,10 @@ use oneiroi_core::{
     cost::PixelWork,
     engine::{Engine, Instance, Metrics},
     material::{
-        AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, ColorSpace, ConstantKind, Expr, Faces,
-        Fineness, LayerMask, Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput,
-        TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureWrap, bake_plan, baked_material, cheap,
-        generate, sampler, standard_material,
+        AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, ColorSpace, Expr, Faces, Fineness, LayerMask,
+        Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL, TextureDecl,
+        TextureFilter, TextureWrap, ValueKind, bake_plan, baked_material, cheap, generate, sampler,
+        standard_material,
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
@@ -271,12 +271,12 @@ fn program_scaled(
     for (name, slot) in mesh {
         b.output(name, slot);
     }
-    material_constants(&mut b);
+    material_values(&mut b);
     b.finish()
 }
 
-/// The constants of materials, see [`Scene::material`].
-fn material_constants(b: &mut ProgramBuilder) {
+/// The values of materials, see [`Scene::material`].
+fn material_values(b: &mut ProgramBuilder) {
     for (name, value) in [
         ("red", Vec3::X),
         ("green", Vec3::Y),
@@ -529,8 +529,8 @@ impl Scene {
         alpha: &str,
         settings: MaterialSettings,
     ) {
-        let (generated, constants) = self.material_of(color, alpha, settings);
-        let constants: Vec<_> = constants
+        let (generated, values) = self.material_of(color, alpha, settings);
+        let values: Vec<_> = values
             .iter()
             .map(|(page, location)| (page, *location))
             .collect();
@@ -540,14 +540,14 @@ impl Scene {
                 wgsl: &generated.wgsl,
                 structure: generated.structure,
                 settings,
-                constants: &constants,
+                values: &values,
                 images: &[],
             }),
         );
     }
 
     /// What [`Scene::material_at`] draws with: the material, and where its
-    /// constants are.
+    /// values are.
     fn material_of(
         &mut self,
         color: &str,
@@ -558,11 +558,11 @@ impl Scene {
         Vec<(wgpu::Buffer, oneiroi_core::store::Location)>,
     ) {
         let exprs = [
-            Expr::Constant(ConstantKind::Vec3),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::Vec3),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::F32),
+            Expr::Value(ValueKind::Vec3),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::Vec3),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::F32),
         ];
         // Base colour, alpha, cutoff, metallic, roughness, reflectance,
         // emissive, occlusion.
@@ -571,8 +571,8 @@ impl Scene {
         let names = [color, "one", "zero", "nil", alpha];
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
-        let constants: Vec<_> = generated
-            .constants
+        let values: Vec<_> = generated
+            .values
             .iter()
             .map(|&expr| {
                 let key = self
@@ -584,11 +584,11 @@ impl Scene {
                 (executor.page(location.page).unwrap().clone(), location, key)
             })
             .collect();
-        let constants = constants
+        let values = values
             .into_iter()
             .map(|(page, location, _)| (page, location))
             .collect();
-        (generated, constants)
+        (generated, values)
     }
 
     /// Draws the surface with what its pixels know of `input` as their
@@ -596,9 +596,9 @@ impl Scene {
     fn shown(&mut self, renderer: &mut Renderer, input: ShadedInput) {
         let exprs = [
             Expr::Input(input),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::Vec3),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::Vec3),
         ];
         let settings = MaterialSettings {
             lighting: Lighting::Unlit,
@@ -609,7 +609,7 @@ impl Scene {
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
         let pages: Vec<_> = generated
-            .constants
+            .values
             .iter()
             .map(|&expr| {
                 let key = self
@@ -631,7 +631,7 @@ impl Scene {
                 wgsl: &generated.wgsl,
                 structure: generated.structure,
                 settings,
-                constants: &pages,
+                values: &pages,
                 images: &[],
             }),
         );
@@ -642,9 +642,9 @@ impl Scene {
     fn textured(&mut self, renderer: &mut Renderer, images: &[ImageId]) {
         let exprs = [
             Expr::Input(ShadedInput::SurfaceUv),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::Vec3),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::Vec3),
             Expr::Texture {
                 texture: TextureDecl {
                     path: "halves.png".into(),
@@ -668,7 +668,7 @@ impl Scene {
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
         let pages: Vec<_> = generated
-            .constants
+            .values
             .iter()
             .map(|&expr| {
                 let key = self
@@ -690,7 +690,7 @@ impl Scene {
                 wgsl: &generated.wgsl,
                 structure: generated.structure,
                 settings,
-                constants: &pages,
+                values: &pages,
                 images,
             }),
         );
@@ -698,7 +698,7 @@ impl Scene {
 
     /// Draws the surface unlit with the colour `color`, an expression of
     /// `exprs`, which reads `images`, from now on. `named` are the outputs
-    /// the constant expressions among `exprs` read.
+    /// the value expressions among `exprs` read.
     fn colored_by(
         &mut self,
         renderer: &mut Renderer,
@@ -709,9 +709,9 @@ impl Scene {
     ) {
         let first = exprs.len() as u32;
         exprs.extend([
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::Vec3),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::Vec3),
         ]);
         let mut names: Vec<(u32, &str)> = named.to_vec();
         names.extend([(first, "one"), (first + 1, "nil"), (first + 2, "zero")]);
@@ -728,7 +728,7 @@ impl Scene {
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
         let pages: Vec<_> = generated
-            .constants
+            .values
             .iter()
             .map(|&expr| {
                 let name = names.iter().find(|(at, _)| *at == expr).unwrap().1;
@@ -748,7 +748,7 @@ impl Scene {
                 wgsl: &generated.wgsl,
                 structure: generated.structure,
                 settings,
-                constants: &pages,
+                values: &pages,
                 images,
             }),
         );
@@ -768,9 +768,9 @@ impl Scene {
     ) -> bool {
         let first = exprs.len() as u32;
         exprs.extend([
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::Vec3),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::Vec3),
         ]);
         let mut names: Vec<(u32, &str)> = named.to_vec();
         names.extend([(first, "one"), (first + 1, "nil"), (first + 2, "zero")]);
@@ -787,7 +787,7 @@ impl Scene {
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
         let pages: Vec<_> = generated
-            .constants
+            .values
             .iter()
             .map(|&expr| {
                 let name = names.iter().find(|(at, _)| *at == expr).unwrap().1;
@@ -811,7 +811,7 @@ impl Scene {
             wgsl: &generated.wgsl,
             structure: generated.structure,
             plan,
-            constants: &pages,
+            values: &pages,
             images,
         };
         let mut baked = baker.bake(&device, &queue, all, std::slice::from_ref(&material));
@@ -826,7 +826,7 @@ impl Scene {
         let drawn = baked_material(&settings, plan.domain);
         let ids = BAKED_ORDER.map(|image| ids[image as usize]);
         // A tile reads the period the baker keeps.
-        let period = baker.period(7).filter(|_| !drawn.constants.is_empty());
+        let period = baker.period(7).filter(|_| !drawn.values.is_empty());
         let period: Vec<_> = period
             .iter()
             .map(|(buffer, location)| (buffer, *location))
@@ -837,7 +837,7 @@ impl Scene {
                 wgsl: &drawn.wgsl,
                 structure: drawn.structure,
                 settings,
-                constants: &period,
+                values: &period,
                 images: &ids,
             }),
         );
@@ -872,8 +872,8 @@ impl Scene {
             Expr::Input(RestNormal),
             call("triplanar_space", &[4, 5, 2]),
             // Size and sharpness, from 7 on.
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::F32),
+            Expr::Value(ValueKind::F32),
+            Expr::Value(ValueKind::F32),
             call("triplanar_uv_x", &[3, 7]),
             call("triplanar_uv_y", &[3, 7]),
             call("triplanar_uv_z", &[3, 7]),
@@ -890,9 +890,9 @@ impl Scene {
         self.colored_by(renderer, exprs, &[(7, "one"), (8, "sharp")], 17, images);
     }
 
-    /// A standard material of the outputs `constants`, in the order of the
+    /// A standard material of the outputs `values`, in the order of the
     /// inputs of Standard Material, unlit, on view `index` from now on.
-    fn standard_at(&mut self, renderer: &mut Renderer, index: usize, constants: [&str; 15]) {
+    fn standard_at(&mut self, renderer: &mut Renderer, index: usize, values: [&str; 15]) {
         let settings = MaterialSettings {
             lighting: Lighting::Unlit,
             ..Default::default()
@@ -902,10 +902,10 @@ impl Scene {
         executor.sync(store);
         let first = STANDARD_INPUTS.len() as u32;
         let pages: Vec<_> = generated
-            .constants
+            .values
             .iter()
             .map(|&expr| {
-                let name = constants[(expr - first) as usize];
+                let name = values[(expr - first) as usize];
                 let key = self.engine.output_key(&self.instance, name).unwrap();
                 let (store, executor) = self.engine.parts_mut();
                 let location = store.get(key).unwrap();
@@ -922,7 +922,7 @@ impl Scene {
                 wgsl: &generated.wgsl,
                 structure: generated.structure,
                 settings,
-                constants: &pages,
+                values: &pages,
                 images: &[],
             }),
         );
@@ -1836,7 +1836,7 @@ fn instances_scene_on((device, queue): (wgpu::Device, wgpu::Queue)) -> Option<Sc
     let copies = b.generic(&registry, &instance::REALIZE, &[placed]).unwrap()[0];
     b.output("instances", placed);
     b.output("copies", copies);
-    material_constants(&mut b);
+    material_values(&mut b);
 
     let mut engine = Engine::new(GpuExecutor::new(device.clone(), queue.clone()));
     let id = engine.add_program(b.finish());
@@ -2119,12 +2119,12 @@ fn every_meshlet_gets_a_colour_of_its_own() {
     }
 }
 
-/// A material reads its constants right where they are: what a constant
+/// A material reads its values right where they are: what a value
 /// holds changes the picture with nothing written for it, whatever it was
 /// computed or uploaded by, got at in an array of all pages or bound with
 /// the draw, from as many pages as it is in.
 #[test]
-fn a_material_reads_its_constants_where_they_are() {
+fn a_material_reads_its_values_where_they_are() {
     let red = [255, 0, 0, 255];
     let yellow = [255, 255, 0, 255];
     let Some(mut scene) = scene(true) else {
@@ -2157,15 +2157,15 @@ fn a_material_reads_its_constants_where_they_are() {
             .stage
             .use_images(Images::with_access(&device, &queue, access));
         let view = scene.auto(0.25, LodColors::Shaded);
-        let (generated, constants) = scene.material_of("red", "one", unlit);
-        let bound: Vec<_> = constants.iter().map(|(page, at)| (page, *at)).collect();
+        let (generated, values) = scene.material_of("red", "one", unlit);
+        let bound: Vec<_> = values.iter().map(|(page, at)| (page, *at)).collect();
         renderer.stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
                 structure: generated.structure,
                 settings: unlit,
-                constants: &bound,
+                values: &bound,
                 images: &[],
             }),
         );
@@ -2176,7 +2176,7 @@ fn a_material_reads_its_constants_where_they_are() {
         let writes = renderer.stage.table_writes();
 
         // The base colour becomes yellow where it is, the material the same.
-        let (page, at) = &constants[0];
+        let (page, at) = &values[0];
         let words = [1f32, 1.0, 0.0].map(f32::to_bits);
         scene
             .queue
@@ -2211,12 +2211,8 @@ fn a_material_reads_its_constants_where_they_are() {
         });
         let words = [1f32, 0.0, 1.0].map(f32::to_bits);
         queue.write_buffer(&other, far * 4, bytemuck::cast_slice(&words));
-        // The constant of the third expression, the one it gives off.
-        let emissive = generated
-            .constants
-            .iter()
-            .position(|&expr| expr == 2)
-            .unwrap();
+        // The value of the third expression, the one it gives off.
+        let emissive = generated.values.iter().position(|&expr| expr == 2).unwrap();
         let mut moved = bound.clone();
         moved[emissive] = (
             &other,
@@ -2232,7 +2228,7 @@ fn a_material_reads_its_constants_where_they_are() {
                 wgsl: &generated.wgsl,
                 structure: generated.structure,
                 settings: unlit,
-                constants: &moved,
+                values: &moved,
                 images: &[],
             }),
         );
@@ -2283,7 +2279,7 @@ fn a_compiled_material_wakes_the_host() {
 
 /// A surface with a material is drawn in its colours, once the shader of
 /// the material is compiled on another thread: until then without it. The
-/// colour is a constant read on the GPU, so another colour is the same
+/// colour is a value read on the GPU, so another colour is the same
 /// shader, and the shape is the same with any material.
 #[test]
 fn a_material_colours_what_it_is_on() {
@@ -2307,7 +2303,7 @@ fn a_material_colours_what_it_is_on() {
                 renderer.stage.errors()
             );
             let colored = scene.drawn(&mut renderer, view);
-            // Where the same constants are is not written again.
+            // Where the same values are is not written again.
             let writes = renderer.stage.table_writes();
             assert!(writes > 0, "{name}");
             assert_eq!(scene.drawn(&mut renderer, view), colored, "{name}");
@@ -2319,7 +2315,7 @@ fn a_material_colours_what_it_is_on() {
                 !renderer.stage.compiling(),
                 "{name}: another colour is the same shader"
             );
-            // And back: where the first constants are is written again.
+            // And back: where the first values are is written again.
             scene.material(&mut renderer, "red", Faces::Front);
             assert_eq!(scene.drawn(&mut renderer, view), colored, "{name}");
             scene.material(&mut renderer, "green", Faces::Front);
@@ -2375,7 +2371,7 @@ fn joined_tubes(registry: &NodeRegistry) -> oneiroi_core::program::Program {
     b.output("b", behind);
     b.output("second", second);
     b.output("joined", joined);
-    material_constants(&mut b);
+    material_values(&mut b);
     b.finish()
 }
 
@@ -2422,7 +2418,7 @@ fn runs_of_a_join_are_drawn_like_their_parts() {
 /// Runs of a joined value drawn in one view, each with its material, look
 /// like what they were joined of, each drawn on its own: the prepass finds
 /// the slice of every patch, and draws each material once, so that all
-/// pixels of a draw read the same constants. Runs of the same material
+/// pixels of a draw read the same values. Runs of the same material
 /// are one draw.
 #[test]
 fn runs_drawn_in_one_view_look_like_their_parts() {
@@ -2475,14 +2471,14 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
         for (second_settings, draws) in [(unlit, 2), (mask, 2)] {
             let red = scene.material_of("red", "one", unlit);
             let green = scene.material_of("green", "one", second_settings);
-            fn constants(
+            fn values(
                 of: &[(wgpu::Buffer, oneiroi_core::store::Location)],
             ) -> Vec<(&wgpu::Buffer, oneiroi_core::store::Location)> {
                 of.iter()
                     .map(|(page, location)| (page, *location))
                     .collect()
             }
-            let (red_constants, green_constants) = (constants(&red.1), constants(&green.1));
+            let (red_values, green_values) = (values(&red.1), values(&green.1));
             let slices = [
                 ViewSlice {
                     first: 0,
@@ -2490,7 +2486,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                         wgsl: &red.0.wgsl,
                         structure: red.0.structure,
                         settings: unlit,
-                        constants: &red_constants,
+                        values: &red_values,
                         images: &[],
                     }),
                 },
@@ -2500,7 +2496,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                         wgsl: &green.0.wgsl,
                         structure: green.0.structure,
                         settings: second_settings,
-                        constants: &green_constants,
+                        values: &green_values,
                         images: &[],
                     }),
                 },
@@ -2518,13 +2514,13 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
         }
 
         // Both slices of the same material: one draw, all of it red.
-        let (red, constants) = scene.material_of("red", "one", unlit);
-        let constants: Vec<_> = constants.iter().map(|(page, at)| (page, *at)).collect();
+        let (red, values) = scene.material_of("red", "one", unlit);
+        let values: Vec<_> = values.iter().map(|(page, at)| (page, *at)).collect();
         let material = ViewMaterial {
             wgsl: &red.wgsl,
             structure: red.structure,
             settings: unlit,
-            constants: &constants,
+            values: &values,
             images: &[],
         };
         let slices = [
@@ -2596,7 +2592,7 @@ fn a_material_colours_instances() {
     }
 }
 
-/// The constants of a standard material of `base`, `tint` and `layer`
+/// The values of a standard material of `base`, `tint` and `layer`
 /// over what faces up, with a mask of `mask`.
 fn standard(base: &'static str, tint: &'static str, mask: &'static str) -> [&'static str; 15] {
     standard_at(base, tint, mask, "nil")
@@ -3799,7 +3795,7 @@ fn primitive_scene_of(
     for (name, slot) in mesh {
         b.output(name, slot);
     }
-    material_constants(&mut b);
+    material_values(&mut b);
     let mut engine = Engine::new(GpuExecutor::new(device.clone(), queue.clone()));
     let id = engine.add_program(b.finish());
     let mut instance = engine.instantiate(id);
@@ -4130,7 +4126,7 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
     };
     let (device, queue) = (scene.device.clone(), scene.queue.clone());
     let mut planned = exprs(TextureWrap::Repeat);
-    planned.push(Expr::Constant(ConstantKind::F32));
+    planned.push(Expr::Value(ValueKind::F32));
     let plan = bake_plan(&planned, &[3, 4, 4, 4, 4, 4, 4, 4], |_| None);
     let plan = plan.expect("an image which repeats is baked");
     assert_eq!((plan.domain, plan.period), (BakeDomain::Meters, 0.5));

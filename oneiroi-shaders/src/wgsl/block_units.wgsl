@@ -9,10 +9,10 @@ fn cs_units(
     if (unit >= args.units) {
         return;
     }
-    let at_place = unit / args.chunks.count;
-    let chunk = unit - at_place * args.chunks.count;
+    let at_place = unit / args.sections.count;
+    let section = unit - at_place * args.sections.count;
     let place = row_at(args.places_offset + at_place * ROW_WORDS);
-    let seen = cluster_seen(cluster_at(clusters[args.clusters + chunk], place.transform));
+    let seen = cluster_seen(cluster_at(clusters[args.clusters + section], place.transform));
     // The last copies which stay are drawn at most so many times as large.
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
         return;
@@ -26,14 +26,14 @@ fn part_listed(bin: u32) -> f32 {
     return 1.0;
 }
 
-// What the groups of a unit know it by.
+// What the packets of a unit know it by.
 fn unit_entry(unit: u32) -> u32 {
     return unit;
 }
 
 fn unit_of(entry: u32) -> Unit {
-    let at_place = entry / args.chunks.count;
-    let chunk = entry - at_place * args.chunks.count;
+    let at_place = entry / args.sections.count;
+    let section = entry - at_place * args.sections.count;
     let place = row_at(args.places_offset + at_place * ROW_WORDS).transform;
-    return Unit(entry, chunk, at_place, place);
+    return Unit(entry, section, at_place, place);
 }

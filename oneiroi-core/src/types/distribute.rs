@@ -51,7 +51,7 @@ impl Domain {
 pub enum Strategy {
     /// Anywhere, as likely in one place as in another of the same size.
     Random = 0,
-    /// On a lattice which gets finer with every level of the tree, the
+    /// On a lattice which gets finer with every tier of the tree, the
     /// points of a coarser one staying where they are.
     Grid = 1,
     /// On the lattice, but moved off it by up to `jitter` of half a step.
@@ -132,9 +132,9 @@ pub struct DistributeRecipe {
     pub stretch: f32,
     /// How many cells the base grid has along each parameter.
     pub base: [u32; 3],
-    /// How deep the tree goes, and how much of its deepest level is kept.
+    /// How deep the tree goes, and how much of its deepest tier is kept.
     /// Nothing is kept of an element without points: a `fraction` of
-    /// zero at level zero.
+    /// zero at tier zero.
     pub deepest: u32,
     pub fraction: f32,
 }
@@ -154,12 +154,12 @@ impl DistributeRecipe {
     }
 
     /// How many points there may be, of `dims` parameters: hardly ever more, as each of
-    /// the deepest level is there by chance.
+    /// the deepest tier is there by chance.
     pub fn most_points(&self, dims: u32) -> u64 {
-        // A level has all places of the one above and as many again for each other child.
+        // A tier has all places of the one above and as many again for each other child.
         let above = match self.deepest {
             0 => 0.0,
-            level => 2f64.powi((dims * (level - 1)) as i32),
+            tier => 2f64.powi((dims * (tier - 1)) as i32),
         };
         let deepest = 2f64.powi((dims * self.deepest) as i32) - above;
         let cells = f64::from(self.cells(dims));

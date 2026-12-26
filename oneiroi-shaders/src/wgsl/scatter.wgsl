@@ -1,21 +1,21 @@
 // The copies of a shape on points spread over the elements of a surface,
 // made for one view: every element is cut into the cells of its base grid,
-// the cells which can be seen into tiles of 64 cells of a level of their
+// the cells which can be seen into tiles of 64 cells of a tier of their
 // tree, and every cell of a tile holds at most one point. A point is kept
-// where its level is coarse enough for how far away it is: the points of
-// a level are at least `fade` pixels apart, and the finest of them grow in
+// where its tier is coarse enough for how far away it is: the points of
+// a tier are at least `fade` pixels apart, and the finest of them grow in
 // while they come closer. Rows of copies come out, as `cull` writes
 // them, and as many as `capacity` has room for. Where more were wanted,
 // `fade` is scaled up for the next frame, and slowly down again when
-// there is room to spare: the GPU keeps to its budget on its own.
+// there is space to spare: the GPU keeps to its room on its own.
 
-// How far apart, in the world, the points of level 0 of a cell are.
+// How far apart, in the world, the points of tier 0 of a cell are.
 fn spacing(recipe: DistributeRecipe) -> f32 {
     let cells = f32(max(recipe.base_x * recipe.base_y, 1u));
     return sqrt(max(recipe.size, 0.0) / cells);
 }
 
-// The fade as the GPU adjusted it to keep to the budget.
+// The fade as the GPU adjusted it to keep to the room.
 fn fade() -> f32 {
     var scale = bitcast<f32>(atomicLoad(&work[FADE]));
     if (!(scale >= 1.0)) {
@@ -24,9 +24,9 @@ fn fade() -> f32 {
     return max(args.fade, 1e-3) * scale;
 }
 
-// The level up to which points are kept at `depth`, not a whole number: a
-// level is kept below it, and grows in over the last level before it.
-fn levels_at(recipe: DistributeRecipe, depth: f32) -> f32 {
+// The tier up to which points are kept at `depth`, not a whole number: a
+// tier is kept below it, and grows in over the last tier before it.
+fn tiers_at(recipe: DistributeRecipe, depth: f32) -> f32 {
     return log2(max(pixels(spacing(recipe), depth), 1e-30) / fade());
 }
 
@@ -73,7 +73,7 @@ fn tile_item(item: u32) -> u32 {
 }
 
 // Every cell of the base grid of an element which can be seen, with the
-// finest level which can be seen of it.
+// finest tier which can be seen of it.
 @compute @workgroup_size(64)
 fn cs_elements(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let index = workgroup_index(workgroup_id) * 64u + local;
@@ -102,7 +102,7 @@ fn cs_elements(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_in
         if (scatter_unseen(center, radius)) {
             continue;
         }
-        let top = levels_at(recipe, depth_of(center) - radius);
+        let top = tiers_at(recipe, depth_of(center) - radius);
         if (!(top > 0.0)) {
             continue;
         }
@@ -135,46 +135,46 @@ fn cs_cells_args() {
     write_args(CELLS_ARGS, min(atomicLoad(&work[CELLS]), args.cells_capacity));
 }
 
-// How many tiles the levels before `levels` of a subcell are cut
-// into, counted from the level of the subcell.
-fn tiles_before(levels: u32) -> u32 {
+// How many tiles the tiers before `tiers` of a subcell are cut
+// into, counted from the tier of the subcell.
+fn tiles_before(tiers: u32) -> u32 {
     var tiles = 0u;
-    for (var l = 0u; l < levels; l++) {
+    for (var l = 0u; l < tiers; l++) {
         let side = 1u << l;
         tiles += (side * side + TILE - 1u) / TILE;
     }
     return tiles;
 }
 
-// A subcell of the base grid at level `split` of its tree takes
-// over its finer levels, so that what is far away or out of view of a
+// A subcell of the base grid at tier `split` of its tree takes
+// over its finer tiers, so that what is far away or out of view of a
 // large cell is left out in whole subcells rather than point by point. Its
-// tree goes `SUBCELL_LEVELS` deep under it, the finest level of a subcell has
+// tree goes `SUBCELL_TIERS` deep under it, the finest tier of a subcell has
 // as many cells as 16 tiles.
-const SUBCELL_LEVELS: u32 = 5u;
+const SUBCELL_TIERS: u32 = 5u;
 // A cell is cut into at most 64 × 64 subcells.
 const MAX_SPLIT: u32 = 6u;
 
 fn split_of(recipe: DistributeRecipe) -> u32 {
-    if (recipe.deepest <= SUBCELL_LEVELS) {
+    if (recipe.deepest <= SUBCELL_TIERS) {
         return 0u;
     }
-    return min(recipe.deepest - SUBCELL_LEVELS, MAX_SPLIT);
+    return min(recipe.deepest - SUBCELL_TIERS, MAX_SPLIT);
 }
 
-// Writes the tiles of `levels` levels of a subcell of cell item `item`, from
-// level `start`, to the list from `slot` on. A subcell is `region`: which one
-// it is, and at which level of the tree of the cell, in the top 8 bits.
-fn write_tiles(slot: u32, item: u32, start: u32, levels: u32, region: u32) {
+// Writes the tiles of `tiers` tiers of a subcell of cell item `item`, from
+// tier `start`, to the list from `slot` on. A subcell is `region`: which one
+// it is, and at which tier of the tree of the cell, in the top 8 bits.
+fn write_tiles(slot: u32, item: u32, start: u32, tiers: u32, region: u32) {
     var at = slot;
-    for (var level = 0u; level < levels; level++) {
-        let side = 1u << level;
+    for (var tier = 0u; tier < tiers; tier++) {
+        let side = 1u << tier;
         let cells = side * side;
         for (var first = 0u; first < cells; first += TILE) {
             if (at < args.tiles_capacity) {
                 let to = tile_item(at);
                 atomicStore(&work[to], item);
-                atomicStore(&work[to + 1u], start + level);
+                atomicStore(&work[to + 1u], start + tier);
                 atomicStore(&work[to + 2u], first);
                 atomicStore(&work[to + 3u], region);
             }
@@ -186,8 +186,8 @@ fn write_tiles(slot: u32, item: u32, start: u32, levels: u32, region: u32) {
 var<workgroup> tile_counts: array<u32, 64>;
 var<workgroup> tile_base: u32;
 
-// Every tile of the levels of a cell which can be seen, a workgroup for
-// every 64 of its subcells, an invocation for each: the levels above its
+// Every tile of the tiers of a cell which can be seen, a workgroup for
+// every 64 of its subcells, an invocation for each: the tiers above its
 // split over all of it, by the first of the first workgroup, the ones
 // below for every subcell which can be seen, as deep as it can be seen. The
 // tiles of all invocations are counted together and reserved with one
@@ -225,9 +225,9 @@ fn cs_cells(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoc
         }
         radius = radius * 1.25 + args.reach * abs(scale_of(index));
         if (!scatter_unseen(center, radius)) {
-            let levels = levels_at(recipe, depth_of(center) - radius);
-            if (levels > f32(split)) {
-                below = min(top, u32(ceil(min(levels, 64.0)))) - split + 1u;
+            let tiers = tiers_at(recipe, depth_of(center) - radius);
+            if (tiers > f32(split)) {
+                below = min(top, u32(ceil(min(tiers, 64.0)))) - split + 1u;
             }
         }
     }
@@ -287,13 +287,13 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     let none = Made(0u, NOT_VISIBLE);
     let tile = tile_item(workgroup_index(workgroup_id));
     let item = cell_item(atomicLoad(&work[tile]));
-    let level = atomicLoad(&work[tile + 1u]);
+    let tier = atomicLoad(&work[tile + 1u]);
     let c = atomicLoad(&work[tile + 2u]) + local;
     // The subcell the tile is in, see `write_tiles`.
     let region = atomicLoad(&work[tile + 3u]);
     let split = region >> 24u;
     let subcell = region & 0xffffffu;
-    let side = 1u << (level - split);
+    let side = 1u << (tier - split);
     if (c >= side * side) {
         return none;
     }
@@ -305,7 +305,7 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
         recipe.group,
         recipe.element,
         base_cell(recipe, atomicLoad(&work[item + 1u])),
-        level,
+        tier,
         vec3<u32>(corner.x + c % side, corner.y + c / side, 0u),
     );
     let candidate = distribute_candidate(index, measure_of(recipe), id, recipe.seed, recipe.strategy, recipe.jitter);
@@ -313,10 +313,10 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
         return none;
     }
     let frame = distribute_frame(index, candidate.p);
-    // Kept where its level is coarse enough, growing in over the last
-    // level.
+    // Kept where its tier is coarse enough, growing in over the last
+    // tier.
     let depth = depth_of(frame.position);
-    let grown = clamp(levels_at(recipe, depth) - f32(level), 0.0, 1.0);
+    let grown = clamp(tiers_at(recipe, depth) - f32(tier), 0.0, 1.0);
     if (!(grown > 0.0)) {
         return none;
     }
@@ -363,7 +363,7 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     }
 }
 
-// Keeps to the budget, and writes the arguments of what is drawn.
+// Keeps to the room, and writes the arguments of what is drawn.
 @compute @workgroup_size(1)
 fn cs_finish() {
     // Points go with the square of their spacing on a surface, so the fade
