@@ -128,6 +128,7 @@ and in what artists read.
 |---|---|
 | Material | How a surface looks at every pixel |
 | Value per pixel | A number or vector which only exists in the shader of a material |
+| Material value | A value a material reads, the same for all pixels |
 | Rest position | Where a point was on its shape when the material was set |
 | Part | Which face or cap of its shape a pixel is on |
 | Bake | Draw a material into images once, to read those afterwards |
