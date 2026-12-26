@@ -5,6 +5,51 @@ What drawing our surfaces through Godot's own passes costs. Newest first.
 prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
 
+## 2026-12-26: a block and its places (#229)
+
+RX 7800 XT, 2560×1440, release, the clock held, shadows on and the camera moving. `01b1edc` (main
+47d2a4b with the scenes) against `63654f3`, 3 starts each taking turns, medians of the GPU time of the
+viewport in ms, within 0.03 ms of each other. `bench.gd -- forest20-across ours 1 shadows moving`.
+
+| Scene | Vulkan | | D3D12 | | video memory (Vulkan), MiB |
+|---|---|---|---|---|---|
+| Forest of 400 trees, across | 17.67 → 14.99 | -15% | 16.99 → 16.04 | -6% | 1315 → 1014 |
+| The same, inside | 83.93 → 56.55 | -33% | 80.52 → 61.14 | -24% | 1315 → 1014 |
+| The same, overview | 7.37 → 6.48 | -12% | 7.20 → 6.85 | -5% | 1315 → 1014 |
+| City of 9 million bricks, inside | 68.96 → 43.77 | -37% | 65.09 → 44.97 | -31% | 2377 → 691 |
+| The same, overview | 22.44 → 23.40 | +4% | 21.15 → 23.48 | +11% | 2377 → 691 |
+| Meadow | 10.28 → 9.95 | -3% | 10.09 → 10.25 | +2% | 397 → 397 |
+| Palace | 1.07 → 1.07 | same | 1.28 → 1.29 | +1% | 175 → 175 |
+
+- **Main had too little room for these scenes.** It leaves out the bricks of far houses and the
+  leaves of the nearest trees with their shadows, so the numbers from inside do not compare the
+  same picture.
+- **The city from above is slower** because 14% more of it is drawn: 585,468 instead of 511,779
+  pieces. With D3D12 keeping bricks in their wall adds as much again.
+- Larger ones, before bricks stayed in their wall (`997e660`), Vulkan and D3D12: a forest of 2500
+  trees from inside 126.85 and 121.27 ms, a city of a billion bricks from inside 225.59 and 212.28.
+
+### Keeping enlarged copies in the planes of their surfaces
+
+What `settle.wgsl` costs against `997e660`, which does without it and has bricks over the
+windows. Vulkan, ms:
+
+| Scene | without | normal of every vertex (`6d0650a`) | twice in a branch (`51be60b`) | only thick shapes, once (`63654f3`) |
+|---|---|---|---|---|
+| Meadow | 10.29 | 10.95 | 10.32 | 9.95 |
+| Forest, across | 16.27 | 17.76 | 18.64 | 14.99 |
+| Forest, inside | 61.65 | 69.35 | 67.72 | 56.55 |
+| City, inside | 42.09 | 43.91 | 48.96 | 43.77 |
+| City, overview | 23.50 | 23.52 | 29.54 | 23.40 |
+
+- From captures: the shader which writes depth had 1554 instructions and 164 vector registers
+  without, and 2559 and 183 with the normal of every vertex, almost all of them outside of the
+  branch.
+- The same without the step but with the new way into the view, `skip_vertex_transform`, was 1 to 3%
+  faster than before.
+- With D3D12 the last one still takes 1 to 3% longer in the meadow and the forest than without,
+  and 13% in the city from inside. Why was not looked into: the captures are from Vulkan.
+
 ## 2026-12-25: one detail for each small copy (#223)
 
 RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, the clock held. Medians in ms, builds

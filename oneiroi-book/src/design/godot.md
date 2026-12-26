@@ -115,6 +115,10 @@ the ones of our renderer. What differs is how their result gets to a draw.
     ones. With half as many for the camera, walls of bricks had holes a few houses away. The
     editor has room for a million, but a MultiMesh keeps 32 bytes for each, seen or not, for
     every material of every node.
+  - On an RX 7800 XT forests take 5 to 33% less time and a city from inside a third less. From
+    above the city takes 4% longer with Vulkan and 11% with D3D12, as more of its bricks are
+    drawn than before and kept [in their wall](./drawing.md#far-copies)
+    (`benchmarks/godot.md`).
   - Lines have nothing which culls them, so their vertex shader puts both places of a copy
     together.
 - **A step for all surfaces.** The passes of all surfaces run side by side in four compute
