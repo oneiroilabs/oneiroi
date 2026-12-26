@@ -146,7 +146,7 @@ Limits:
   the transform of each, which are never read. In three
   dimensions it would be 48. That is faster for 500 spheres with Vulkan (0.02 ms), whose driver takes more
   registers for two, and slower for the meadow (0.09 ms).
-- What is in no [box we know](./boxes.md) and only on the device reaches 1000 m to each
+- What is in no [bounds we know](./bounds.md) and only on the device reaches 1000 m to each
   side for Godot, which then does not cull it.
 - What is drawn is in memory twice, in the arena and in its image.
 

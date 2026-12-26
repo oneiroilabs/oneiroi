@@ -49,10 +49,10 @@ Shapes with different materials are joined all the same, see
 
 | Idea | Why not |
 |---|---|
-| A list of handles instead of a copy | Every read of every node after it would have to search for its input first, to save one small copy |
+| A list of locations instead of a copy | Every read of every node after it would have to search for its input first, to save one small copy |
 | Elements with a tag, in one buffer | Every element branches on its type and takes the room of the largest |
 | Choosing types when planning instead of lowering | The same work on the GPU, but the editor could not show wrong types at a link anymore |
-| Nodes for two, four or eight inputs | Artists would have to swap nodes when they run out, and see empty sockets until then |
+| Nodes for two, four or eight inputs | Artists would have to swap nodes when they run out, and see empty pins until then |
 | Muting or hiding inputs | A join has no settings |
 | Replacing Line by Join and Polyline as it was | 35 to 70 µs slower per edit, which was too much. It was done once joins went out with the work around them and small work ran on the CPU. With all work on the GPU it is still 5 to 10% slower |
 | Merging the rows of references into one list | The rows would have to point into a joined list of shapes, which is a reference to all of them to save a draw per part. Shapes with materials of their own need that draw anyway |
