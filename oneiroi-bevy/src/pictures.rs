@@ -10,11 +10,13 @@ use bevy::{
     asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
     camera::{Hdr, RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
+    diagnostic::{DiagnosticPath, DiagnosticsStore},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     prelude::*,
     render::{
         RenderApp, RenderPlugin,
+        diagnostic::RenderDiagnosticsPlugin,
         gpu_readback::{Readback, ReadbackComplete},
         pipelined_rendering::PipelinedRenderingPlugin,
         render_resource::{
@@ -74,6 +76,11 @@ impl Studio {
     /// [`Studio::new`], with the render world a frame behind the main world
     /// on a thread of its own if it is `pipelined`, as in a game.
     fn rendering(msaa: Msaa, pipelined: bool) -> Self {
+        Self::drawing(NodeRegistry::with_places(), msaa, pipelined)
+    }
+
+    /// [`Studio::rendering`] with nodes which keep copies as `registry` says.
+    fn drawing(mut registry: NodeRegistry, msaa: Msaa, pipelined: bool) -> Self {
         let mut app = App::new();
         let mut plugins = DefaultPlugins
             .set(WindowPlugin {
@@ -89,7 +96,7 @@ impl Studio {
         if !pipelined {
             plugins = plugins.disable::<PipelinedRenderingPlugin>();
         }
-        app.add_plugins((plugins, OneiroiPlugin))
+        app.add_plugins((plugins, OneiroiPlugin, RenderDiagnosticsPlugin))
             .insert_resource(ClearColor(Color::BLACK))
             .insert_resource(GlobalAmbientLight {
                 color: Color::linear_rgb(0.5, 0.7, 1.0),
@@ -131,7 +138,6 @@ impl Studio {
 
         let mut studio = Self { app, latest };
         // Only what is drawn here, or every shader there is gets compiled.
-        let mut registry = NodeRegistry::new();
         registry.register(&SPHERE);
         surface::register_surface::<dim3::Sphere>(&mut registry);
         instance::register_shape::<dim3::Sphere>(&mut registry);
@@ -179,6 +185,14 @@ impl Studio {
             }
         }
         before.expect("it is the same as the one before")
+    }
+
+    /// How many triangles of ours were drawn in the last pictures, on a device which
+    /// counts them.
+    fn triangles(&self) -> Option<f64> {
+        let path = DiagnosticPath::new("render/oneiroi_main/clipper_invocations");
+        let counts = self.app.world().resource::<DiagnosticsStore>();
+        counts.get(&path)?.value()
     }
 
     /// Leaves only the light from around.
@@ -841,7 +855,10 @@ fn sphere_with(oneiroi: &mut Oneiroi, path: &str, color: ColorSpace, lit: Lighti
 }
 
 fn add_graph(oneiroi: &mut Oneiroi, graph: &Graph) -> ProgramId {
-    let mut registry = NodeRegistry::new();
+    let mut registry = match oneiroi.registry.has_places() {
+        true => NodeRegistry::with_places(),
+        false => NodeRegistry::new(),
+    };
     oneiroi::nodes::register(&mut registry);
     let context = Context {
         registry: &registry,
@@ -1384,6 +1401,132 @@ fn trees_are_drawn_at_once() {
     });
     let lost = lost.count();
     assert!(lost < 20, "{lost} pixels are lost");
+}
+
+/// Copies which are kept as places of a block look like those with a row each, on
+/// entities which are turned, stretched and mirrored, and in their shadows.
+#[test]
+fn places_of_a_block_are_drawn_like_their_copies() {
+    let _one = one_at_a_time();
+    let mut graph = Graph::new("grid");
+    // Rows of balls above each other: far more than are in the picture, each too large
+    // to be thinned out.
+    let line = |graph: &mut Graph, half: Vec3| {
+        let points = graph.add("points.line");
+        for (port, end) in [("from", -half), ("to", half)] {
+            let end = Value::F32(end.to_array().to_vec());
+            graph.set(points, port, end).unwrap();
+        }
+        graph.set(points, "count", 300u32).unwrap();
+        points
+    };
+    let ball = graph.add(SPHERE.id);
+    graph.set(ball, "radius", 0.2f32).unwrap();
+    let look = graph.add("material.output");
+    let random = graph.add("material.random");
+    graph.connect(random, "value", look, "metallic").unwrap();
+    let set = graph.add("material.set");
+    graph.connect(ball, "surface", set, "shape").unwrap();
+    graph.connect(look, "material", set, "material").unwrap();
+    let mut shape = (set, "shape");
+    for half in [Vec3::new(75.0, 0.0, 8.0), Vec3::new(3.0, 75.0, 0.0)] {
+        let points = line(&mut graph, half);
+        let copies = graph.add(INSTANCE.id);
+        graph.connect(points, "points", copies, "points").unwrap();
+        graph.connect(shape.0, shape.1, copies, "shape").unwrap();
+        let align = instance::Align::Position as u32;
+        graph.set(copies, "align", align).unwrap();
+        shape = (copies, "instances");
+    }
+    graph.add_output("balls", shape.0, shape.1).unwrap();
+    let trunk = colored(&mut graph, 0.5, [0.1, 0.2, 0.9]);
+    graph.add_output("trunk", trunk, "shape").unwrap();
+
+    let at = |x: f32, turn: f32, scale: [f32; 3]| {
+        let turn = Quat::from_euler(EulerRot::XYZ, turn, 0.5 * turn, 0.3);
+        Transform::from_xyz(x, 0.1, -0.3)
+            .with_rotation(turn)
+            .with_scale(scale.into())
+    };
+    let places = [
+        at(0.0, 0.0, [1.0, 1.0, 1.0]),
+        at(0.2, 0.4, [0.9, 1.6, 1.2]),
+        at(-0.1, -0.3, [-1.3, 1.0, 1.1]),
+        // From afar, where they are thinned out and flat.
+        at(0.0, 0.0, [0.1, 0.1, 0.1]),
+        at(0.0, 0.4, [-0.1, 0.13, 0.12]),
+    ];
+    let pictures = [NodeRegistry::new(), NodeRegistry::with_places()].map(|registry| {
+        let in_places = registry.has_places();
+        let mut studio = Studio::drawing(registry, Msaa::Off, false);
+        studio.shadows_in();
+        let wall = Transform::from_xyz(0.0, 0.0, -1.0);
+        studio.spawn_mesh(Rectangle::new(6.0, 6.0).into(), default_look(), wall);
+        let program = add_graph(&mut studio.oneiroi(), &graph);
+        places.map(|place| {
+            // The others are drawn as fine as they can be.
+            if place.scale.y < 0.2 {
+                studio.oneiroi().coarseness = 1.0;
+            }
+            let entity = studio.spawn(program, place);
+            let picture = studio.picture();
+            assert_eq!(render::views(&studio.app), 2);
+            let world = studio.app.world();
+            let shown = world.get::<OneiroiInstance>(entity).unwrap();
+            let engine = &world.resource::<Oneiroi>().engine;
+            let key = engine.output_key_at(&shown.instance, 0).unwrap();
+            let words = engine.store().get(key).unwrap().len;
+            let rows = if in_places { 600 } else { 300 * 300 };
+            assert_eq!(words, rows * 10);
+            let triangles = studio.triangles();
+            studio.app.world_mut().despawn(entity);
+            (picture, triangles)
+        })
+    });
+    let [(rows_of, rows_drawn), (in_places, places_drawn)]: [(Vec<_>, Vec<_>); 2] =
+        pictures.map(|drawn| drawn.into_iter().unzip());
+    println!("triangles: {rows_drawn:?} and {places_drawn:?}");
+    let off = |a: &[u8; 4], b: &[u8; 4]| (0..3).any(|at| a[at].abs_diff(b[at]) > 8);
+    let count = |a: &Picture, b: &Picture| a.iter().zip(b).filter(|(a, b)| off(a, b)).count();
+    for index in 0..3 {
+        let (rows, in_places) = (&rows_of[index], &in_places[index]);
+        let differ = count(rows, in_places);
+        // Another place does show in the picture.
+        let moved = count(rows, &rows_of[(index + 1) % 3]);
+        println!("{index}: {differ} pixels differ, {moved} from the next place");
+        assert!(moved > 2000, "{moved}");
+        // Outlines are measured before they are stretched, so a few pixels of those are
+        // others. The smallest ball has 200 pixels.
+        assert!(differ < 150, "{differ} pixels differ in place {index}");
+    }
+    // How bright each part of the picture is.
+    const PART: usize = 32;
+    let bright = |picture: &Picture| -> Vec<f32> {
+        let parts = (0..SIZE / PART).flat_map(|y| (0..SIZE / PART).map(move |x| (x, y)));
+        let of = |(x, y): (usize, usize)| {
+            let rows = (0..PART).map(|row| (y * PART + row) * SIZE + x * PART);
+            let pixels = rows.flat_map(|at| &picture[at..at + PART]);
+            let sum: u32 = pixels
+                .flat_map(|pixel| &pixel[..3])
+                .map(|&c| u32::from(c))
+                .sum();
+            sum as f32 / (3 * PART * PART) as f32
+        };
+        parts.map(of).collect()
+    };
+    for index in 3..places.len() {
+        let (rows, in_places) = (bright(&rows_of[index]), bright(&in_places[index]));
+        let off = rows.iter().zip(&in_places).map(|(a, b)| (a - b).abs());
+        let most = off.fold(0.0, f32::max);
+        println!("{index}: {most} off, {rows:.0?} and {in_places:.0?}");
+        // As flat quads each has the light of one of 16 points of the ball, and as all balls
+        // are turned the same way, those are the same for all. The wall is brighter by 35.
+        assert!(most < 20.0, "{most} off in place {index}");
+        // Which takes far fewer triangles than the balls do.
+        if let (Some(rows), Some(places)) = (rows_drawn[index], places_drawn[index]) {
+            assert!(places > 0.0 && places * 4.0 < rows, "{places} of {rows}");
+        }
+    }
 }
 
 /// Copies on the points of a shape, which every view makes for itself, are drawn

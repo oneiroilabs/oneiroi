@@ -99,7 +99,10 @@ barriers and timestamps. `GpuExecutor` does that with wgpu,
 - **Fixed steps stand in** for a surface until the shader which picks its detail is
   there: 8 by 8 on every patch, without the material. It was 64 by 1 before,
   the steps of lines, which left a tube without any width. That is as many
-  triangles.
+  triangles. Where that would be more than half a million for a view they are fewer, down
+  to 2 by 2, and beyond that nothing is shown until the shader is there: a million bricks were
+  88 million triangles instead of 0.4 million, for the camera and once more for each shadow
+  map. In Bevy the first frames of a city took over two seconds, and Windows reset the driver.
 - **The cache on disk** is written only when a pipeline was compiled which is
   not in it. The keys of its pipelines are kept in a file next to it, because
   AMD's driver returns different bytes on every run.

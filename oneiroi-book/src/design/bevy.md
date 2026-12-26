@@ -244,6 +244,32 @@ camera and shadow map:
   each value then, as long as they had their material before: another tree does not take
   it from the ones which are there.
 
+### Very many copies
+
+From 65,536 copies on, a graph which copies copies keeps
+[a block and its places](./drawing.md#places-of-a-block), as in the editor. An entity
+which shows such a value is drawn **on its own**, with the same culling and the same
+[room for what is seen](./drawing.md#fixed-room-for-what-is-seen).
+- **Sharing a view would save next to nothing.** One has room for 2^18 patches, so it had
+  at most four entities of that many copies before.
+- **What the editor draws faster is faster here as well:** clusters of 64 copies which are
+  left out at once, and flat quads for what is smaller than 12 pixels. Both need a value of
+  its own in each view, so entities which are drawn at once have neither.
+  On an RX 7800 XT forests take 28 to 55% less time for all of our passes with shadows, and a
+  city of 9 million bricks 77% (`benchmarks/copies.md`).
+- **The quads of a shape are only worked out for places of a block.** That takes the CPU a
+  while, and nothing else draws them here. Balls which are all turned the same way are up
+  to 15 of 255 off as quads, since the same few of 16 points light all of them. A forest in
+  the sun is within 3% of what its shapes give.
+- **The entity moves the camera, not the copies.** What is seen, how large it is and which
+  way a quad faces are found with the camera turned back into the space of the graph. So an
+  entity can be turned, stretched and mirrored, and nothing is written when it moves. A
+  test compares each with a row for each copy, with shadows, near and far.
+- **All it shows is on its own,** also what is few copies or none. Entities with a forest
+  each are too few to share the trunk of it.
+- **Its shaders are compiled when the first one appears,** on another thread, like those of
+  copies on distributed points.
+
 **What no camera or light sees** is left out before any of its passes: an entity on its
 own by its [box](./boxes.md), and a look if none of its entities are in the picture.
 - Each shadow map asks for itself. A sun also sees what is behind it, so what throws a
@@ -349,7 +375,8 @@ drawn whole, and coarser up close.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
 - An entity whose material is built differently and not baked is a view of its own, for
-  each camera and shadow map it is in. So is one which shows copies on distributed points.
+  each camera and shadow map it is in. So is one which shows copies on distributed points,
+  or [very many copies](#very-many-copies).
 - Entities which look alike share the room for cut patches, so many of them close to
   the camera may be coarser than its entities on their own.
 - On DX12 many views are far slower than on Vulkan, see below. That is left where many
@@ -456,4 +483,5 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | A fourth shader, for other images with the same constants | It would save up to half of the 0.035 ms which 500 entities with other images cost more in the main pass, for one more shader to compile for each material. Not tried |
 | Baking everything which can be | A material of one image file would take three times the memory, and could be coarser |
 | One shader which culls copies in the editor and entities in Bevy | It took 30 registers instead of 20, and 2.5 µs more in the palace, where nothing has places. They are two now |
+| Entities as outer places of [places in places](./drawing.md#places-in-places) | Many equal forests would be one view. But places of a graph have one scale and entities three, each value would need a block of its own in the culling, and there are few entities with that many copies |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |
