@@ -17,12 +17,12 @@ use oneiroi_nodes::{
         TO_CONTROL_POINTS, TO_CURVE, TO_POSES, TRANSLATE, TubePatch, nurbs::CurveSegment,
     },
     distribute::{Distributable, Distributed, Scattered, pcg, spread, unit},
-    instance::{INSTANCE, TRANSFORM, Variation, aligned},
     nurbs_surface::{ARC, LOFT, NurbsPatch},
     primitive::{
         Circle, RECTANGLE, Rectangle,
         dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
     },
+    reference::{REFERENCE, TRANSFORM, Variation, aligned},
     surface::Surface,
 };
 
@@ -436,7 +436,7 @@ fn boxes_hold_along_a_graph_of_any_numbers() {
         let references = b
             .generic(
                 &registry,
-                &INSTANCE,
+                &REFERENCE,
                 &[places, swept, size, align, random_scale, turn, seed],
             )
             .unwrap()[0];

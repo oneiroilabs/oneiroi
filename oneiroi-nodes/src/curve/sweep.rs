@@ -23,8 +23,8 @@ use super::{
 use crate::{
     bounds,
     generic::variant,
-    instance::Placement,
     primitive::CIRCLE,
+    reference::Placement,
     surface::{self, SURFACE, Surface, register_surface},
 };
 

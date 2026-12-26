@@ -14,8 +14,8 @@ use oneiroi_nodes::{
         ControlPoint, NURBS, NURBS_BATCH, POLYLINE, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, TRANSLATE,
         swept, swept_batch,
     },
-    instance::{INSTANCE, REALIZE},
     primitive::CIRCLE,
+    reference::{REALIZE, REFERENCE},
     surface,
 };
 use serde::{Deserialize, Serialize};
@@ -440,7 +440,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "instances realized",
-        about: "The rings of `instances`, copied to where each one is",
+        about: "The rings of `instances`, realized where each one is",
         sizes: INSTANCES,
         quick: INSTANCES_QUICK,
         work: Work::One {
@@ -1041,7 +1041,7 @@ fn rings_on_curves(b: &mut ProgramBuilder, registry: &NodeRegistry) -> SlotId {
     let circle = b.node(&CIRCLE, &[radius]).unwrap()[0];
     let torus = swept(b, registry, ring, circle).unwrap();
     let scale = b.constant::<f32>(&[1.0]);
-    oneiroi_nodes::with_defaults(b, registry, &INSTANCE, &[frames, torus, scale]).unwrap()[0]
+    oneiroi_nodes::with_defaults(b, registry, &REFERENCE, &[frames, torus, scale]).unwrap()[0]
 }
 
 /// The control points of every curve, with the first one of the first

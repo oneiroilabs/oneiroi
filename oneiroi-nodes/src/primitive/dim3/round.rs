@@ -12,7 +12,7 @@ use oneiroi_core::{
 
 use super::{PrimitivePose, corners, turn, union};
 use crate::{
-    instance::{Placeable, Placement, Shape, register_placeable},
+    reference::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
 
@@ -501,7 +501,7 @@ fn surface_at(shape: Cone, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
 impl Shape for Cylinder {
     const REFERENCES: TypeInfo =
         TypeInfo::references("instances<cylinder>", &<Cylinder as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Cylinder instances";
+    const REFERENCES_LABEL: &'static str = "Cylinder references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         let mut faces = Cylinder::faces(0.5, 2.0, EndCaps::Both);
@@ -520,7 +520,7 @@ impl Placeable for Cylinder {
         }
     }
 
-    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+    const REALIZE_WGSL: &'static str = crate::reference::realize_wgsl!(
         primitive "
 alias Shape = Cylinder;
 
@@ -539,7 +539,7 @@ fn placed(value: Shape, place: Placement) -> Shape {
 
 impl Shape for Cone {
     const REFERENCES: TypeInfo = TypeInfo::references("instances<cone>", &<Cone as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Cone instances";
+    const REFERENCES_LABEL: &'static str = "Cone references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         let mut faces = Cone::faces(1.0, 0.25, 2.0, EndCaps::Both);
@@ -559,7 +559,7 @@ impl Placeable for Cone {
         }
     }
 
-    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+    const REALIZE_WGSL: &'static str = crate::reference::realize_wgsl!(
         primitive "
 alias Shape = Cone;
 

@@ -1,6 +1,6 @@
 # Scatter
 
-**Distribute Points** spreads points over a surface, and **Instance on Points**
+**Distribute Points** spreads points over a surface, and **Reference on Points**
 puts references on them. Neither makes the points or the references: each view makes the
 ones it can see, on the GPU, in every frame. A meadow with a million references
 takes as long to edit as one with ten thousand.
@@ -8,7 +8,7 @@ takes as long to edit as one with ten thousand.
 ## A type says what happens while drawing
 
 - Distribute Points gives a `distribution`: the surface itself, and a recipe of
-  16 words. Instance on Points turns it into `scattered`, which is drawn.
+  16 words. Reference on Points turns it into `scattered`, which is drawn.
 - **Lowering decides by type**, the way it does for every generic node. There is
   no setting, since storing the references has no advantage in speed.
 - The surface is part of the value and does not come along beside it.

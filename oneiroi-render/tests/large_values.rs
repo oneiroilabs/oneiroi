@@ -15,7 +15,7 @@ use oneiroi_core::{
     store::Store,
     types::{ReferenceRow, ReferenceTotal, Similarity},
 };
-use oneiroi_nodes::{instance::Shape, primitive::dim3::Plane};
+use oneiroi_nodes::{primitive::dim3::Plane, reference::Shape};
 use oneiroi_render::Renderer;
 use oneiroi_shaders::LodColors;
 use oneiroi_wgpu::{

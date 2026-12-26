@@ -155,7 +155,7 @@ A curve is drawn around the origin, and a node after it puts it onto the posts o
 fence. Its handles belong at the first of those posts.
 
 - **The way:** the document follows the links from the selected node to what is
-  shown. Each Transform, Instance on Points and Translate Curve on it puts the shape
+  shown. Each Transform, Reference on Points and Translate Curve on it puts the shape
   somewhere, and the gizmo goes along.
 - **Whose rule:** none is written twice. The document copies those nodes into a small
   graph, with a circle in place of the shape, runs it on the CPU, and reads where the
@@ -190,7 +190,7 @@ fence. Its handles belong at the first of those posts.
 | Considered | Why not |
 |---|---|
 | Reading where references went from what the preview ran | It is on the GPU, and reading it back is late by some frames |
-| Calculating transforms in the document | The rules of Instance on Points would be there twice |
+| Calculating transforms in the document | The rules of Reference on Points would be there twice |
 | Handles at every reference | The same numbers a hundred times over; the first reference is enough to see what they do |
 | Turning a calculated value around, so dragging `a + b` changes `a` | Nobody can tell which of both was meant |
 

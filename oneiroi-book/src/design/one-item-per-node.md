@@ -19,7 +19,7 @@ points. This had two costs:
   were there for the engine and the benchmarks.
 - **A list of shapes was written two ways.** A circle fits in one element, so
   a list of circles was a plain list. A curve is a group of segments, so a list
-  of curves was a list of groups. The sockets showed `[●]` for one and `{●}`
+  of curves was a list of groups. The pins showed `[●]` for one and `{●}`
   for the other, though both meant "some shapes".
 
 ## Elements, composite types and items
@@ -54,7 +54,7 @@ Links are checked by items:
 - Only one item goes where one is wanted.
 - A list of lists goes into a list as all of its elements.
 
-The editor draws a socket by its items:
+The editor draws a pin by its items:
 - `●` for one;
 - `[●]` for a list, of numbers or of shapes alike;
 - `{●}` only for a real list of lists.
@@ -85,7 +85,7 @@ The editor draws a socket by its items:
 
 4. **Many shapes are asked for.**
 
-   - Instance on Points puts one shape (or a list of them) onto each point.
+   - Reference on Points puts one shape (or a list of them) onto each point.
      Points are poses, and plain vectors become poses on their own (the new
      conversion **Points to Poses**), so a shape can go onto any vectors.
    - A graph used as a node can run for each element of an input. That makes
@@ -113,11 +113,11 @@ to read it:
   runs once for all links which need the same one. Those which only links use
   are not in the palette.
 - **A node with several inputs of any type** may take each of them and still not
-  all together, like Instance on Points with references on the points of a surface.
+  all together, like Reference on Points with references on the points of a surface.
   Then one of the inputs is converted, the first for which that helps.
 - **A number measured from a shape is no count.** Whole numbers say how many
   there are of something, which the CPU has to know. A number which comes from
-  points or curves may only be known by the GPU, so it is an error at the socket
+  points or curves may only be known by the GPU, so it is an error at the pin
   instead of a wait. See [Work on the GPU](./gpu-work.md#readbacks).
 - **A list still does not go into an input which takes one.** There are many ways
   to read that.
@@ -129,7 +129,7 @@ Whether an input is optional follows from its default alone:
 - **`PortDefault::EMPTY`** is optional: the kernel gets no elements, and reads
   that as not given, like the scale of a Sweep.
 - **`PortDefault::NONE`** is required, like the spine of a Sweep. Lowering
-  reports the socket, and the editor shows its label in red.
+  reports the pin, and the editor shows its label in red.
 
 A mask of the inputs which are given, for every call, was the alternative. The
 length of an input already says the same.
@@ -148,7 +148,7 @@ length of an input already says the same.
 | To Curve | `shape`: a shape or a list | as many curves |
 | Points to Frames | `points`: a list | a frame per point |
 | Mesh | `surface`: one or a list | one mesh |
-| Instance on Points | `points`: a list; `shape`: one or a list | the references |
+| Reference on Points | `points`: a list; `shape`: one or a list | the references |
 | Numbers, Vectors, Math, Combine XYZ | lists | a list, one item for one item |
 
 ## The batches
@@ -189,7 +189,7 @@ runs fewer nodes than before.
 - A list linked to an input that takes one item is an error now. Before, such
   an input took the list.
 - Saved graphs which typed a list into such an input need one value per node
-  instead. To get several shapes, link a list of points into Instance on Points.
+  instead. To get several shapes, link a list of points into Reference on Points.
 - The single nodes counted their version up, so no result of the old ones is
   mistaken for theirs.
 

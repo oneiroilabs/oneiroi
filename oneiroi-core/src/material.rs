@@ -243,9 +243,9 @@ pub enum ShadedInput {
     /// number.
     Part,
     /// A number per reference: the same for all of it, and from frame to frame.
-    Instance,
+    Reference,
     /// Where the origin of the reference is in the world.
-    InstancePosition,
+    ReferencePosition,
 }
 
 impl ShadedInput {
@@ -259,8 +259,8 @@ impl ShadedInput {
             Self::SurfaceUv => "surface_uv",
             Self::UvMeters => "uv_meters",
             Self::Part => "part",
-            Self::Instance => "instance",
-            Self::InstancePosition => "instance_position",
+            Self::Reference => "reference",
+            Self::ReferencePosition => "reference_position",
         }
     }
 }
@@ -282,8 +282,8 @@ struct MaterialInput {
     surface_uv: vec3<f32>,
     uv_meters: vec3<f32>,
     part: f32,
-    instance: u32,
-    instance_position: vec3<f32>,
+    reference: u32,
+    reference_position: vec3<f32>,
 }
 
 struct MaterialSurface {
@@ -460,8 +460,8 @@ impl LayerMask {
 pub const STANDARD_WGSL: &str = crate::wgsl!(
     LayerMask::WGSL,
     "
-fn standard_hash(instance: u32, salt: u32) -> f32 {
-    var h = (instance ^ (salt * 2654435769u)) * 747796405u + 2891336453u;
+fn standard_hash(reference: u32, salt: u32) -> f32 {
+    var h = (reference ^ (salt * 2654435769u)) * 747796405u + 2891336453u;
     h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
     h = (h >> 22u) ^ h;
     return f32(h >> 8u) / 16777216.0;
@@ -494,7 +494,7 @@ fn standard_material(
     world: vec3<f32>,
     normal: vec3<f32>,
     part: f32,
-    instance: u32,
+    reference: u32,
     base_color: vec3<f32>,
     alpha: f32,
     alpha_cutoff: f32,
@@ -536,9 +536,9 @@ fn standard_material(
     }
     if (any(tint != vec3<f32>(0.0))) {
         let jitter = vec3<f32>(
-            standard_hash(instance, 1u),
-            standard_hash(instance, 2u),
-            standard_hash(instance, 3u),
+            standard_hash(reference, 1u),
+            standard_hash(reference, 2u),
+            standard_hash(reference, 3u),
         ) * 2.0 - vec3<f32>(1.0);
         var hsv = standard_hsv(surface.base_color);
         hsv.x = fract(hsv.x + jitter.x * tint.x);
@@ -592,7 +592,7 @@ pub const STANDARD_INPUTS: [ShadedInput; 4] = [
     ShadedInput::WorldPosition,
     ShadedInput::Normal,
     ShadedInput::Part,
-    ShadedInput::Instance,
+    ShadedInput::Reference,
 ];
 
 /// The inputs of Material Output behind the [`SURFACE_FIELDS`].

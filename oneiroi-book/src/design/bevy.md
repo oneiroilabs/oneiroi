@@ -271,7 +271,7 @@ which shows such a value is drawn **on its own**, with the same culling and the 
   references on distributed points.
 
 **What no camera or light sees** is left out before any of its passes: an entity on its
-own by its [box](./boxes.md), and a draw group if none of its entities are in the picture.
+own by its [bounds](./bounds.md), and a draw group if none of its entities are in the picture.
 - Each shadow map asks for itself. A sun also sees what is behind it, so what throws a
   shadow into the picture is always there.
 - Entities out of the picture among others which are in it stay in their view. The GPU
