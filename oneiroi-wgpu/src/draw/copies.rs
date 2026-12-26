@@ -383,6 +383,11 @@ impl DrawStage {
             settles: 0,
             _padding: [0; 2],
             eye: eye_of(preparing.view.view_projection),
+            middle: match (copied.quad, copied.spheres) {
+                (Some(quad), _) => quad.center,
+                (None, [sphere]) if sphere[3] >= 0.0 => *sphere,
+                _ => [0.0; 4],
+            },
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let rows = match copied.outer {

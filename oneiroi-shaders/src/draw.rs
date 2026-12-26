@@ -326,6 +326,8 @@ fn declare_copies(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
 struct Placed {{
     shape: {shape},
     transform: Similarity,
+    // See `copy_shift`.
+    shift: vec3<f32>,
     // Of the copy, the same from frame to frame.
     number: u32,
 }}
@@ -369,10 +371,11 @@ fn element_present(index: u32) -> bool {{
 fn element(index: u32) -> Placed {{
     let at = copy_at(index);
     var row = copy_row(at);
-    row.transform.scale *= copy_size(index);
+    let size = copy_size(index);
+    row.transform.scale *= size;
     let base = args.offset + (copy_group_start(row.group) + index % copy_args.slots) * {words}u;
     let number = select(at, row.first, copy_args.numbered != 0u);
-    return Placed({read}, row.transform, number);
+    return Placed({read}, row.transform, copy_shift(size), number);
 }}
 
 // Where the copy of an element is, and how much larger than its shape.
@@ -387,7 +390,7 @@ fn element_mirrored(placed: Placed) -> bool {{
 }}
 
 fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
-    return copy_place(placed.transform, position);
+    return copy_place(placed.transform, position + placed.shift);
 }}
 
 fn placed_normal(placed: Placed, normal: vec3<f32>) -> vec3<f32> {{

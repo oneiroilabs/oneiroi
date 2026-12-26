@@ -446,6 +446,7 @@ impl Group {
             settles: all.iter().any(|ready| ready.summary.is_thick()) as u32,
             _padding: [0; 2],
             eye: [0.0; 4],
+            middle: [0.0; 4],
         };
         let surfaces = self.surfaces.iter_mut().flatten().enumerate();
         for (at, surface) in surfaces {

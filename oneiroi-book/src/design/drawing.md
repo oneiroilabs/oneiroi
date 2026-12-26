@@ -255,6 +255,9 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
   coming closer only adds some, which grow in. Nothing pops.
 - **At least one in 16 stays**, four times as large. Leaves used to vanish below
   a pixel and left bare trees. Now they do so at a quarter of the size.
+- **They grow around their middle.** Around their origin, what is far from it moved
+  away: the chimneys of a city floated above its roofs, as the origin of each is at the
+  ground. Values in many places, as in Bevy and Godot, still grow around their origin.
 - **In Godot they stay in the planes they are in at their own size.** Four times as large is also
   four times as thick: bricks stuck out of their wall, covered the windows next to them and
   shaded the wall. Now each point is pushed away from the camera, or from the sun in its shadow
@@ -293,6 +296,19 @@ colour of their shape.
   went through the middle, flat to the camera. A brick is set into mortar up to a
   centimetre below its face, so from the side half of each quad was behind it, and walls were
   grey from afar.
+- **What is flat lies in the plane of the point it takes its colour from,** if that is
+  behind the front. The top of a slab inside of a house is behind the walls, while its
+  front is before them: in a city from above the stone bands of the floors covered a third
+  of the picture instead of a hundredth. How far in front of that plane a quad may be follows
+  from how thick the shape is against its width, so a brick stays in front of its mortar.
+  One which stands for many others lies in the plane as well, whatever it is: it is as wide
+  as several, and bricks came out of the wall over the windows of far houses.
+- **All of it is worked out as the shape is turned itself,** where its axes, points and
+  planes are known, and only the corner is turned into the world. The first version turned
+  each of them, and found the plane from the point the surface gave: 160 more vector
+  instructions and 2 more registers for each vertex, and forests and the city took 2.4 to
+  2.9% longer on an RX 7800 XT. Now there are fewer instructions than without the plane.
+  What is left is 0.5 to 0.6% in the forests, and 0.7 to 1.5% in the city.
 - **Its colour is the one of a single point.** The shape has 16 points spread over its
   area, and the number of the copy picks one of those which are seen. So nothing is
   averaged, no material needs a second shader, and the light is worked out as for any
@@ -305,7 +321,7 @@ colour of their shape.
   pixels.
 - **Quads for the sun are behind the shape.** They face the sun and not the camera, so
   they would stick out of the quads of the camera and shade half of each.
-- **640 bytes for each shape,** worked out when the shape changes, and uploaded then.
+- **720 bytes for each shape,** worked out when the shape changes, and uploaded then.
   That took 2 to 10 ms at first, which is a lot while someone drags a slider. Now
   it is about 1 ms on a slow machine: 32 pixels each way are enough to see what
   hides what, and the picture from behind is the one from the front.
@@ -608,6 +624,8 @@ of what is said above about thinning out:
 - **Most of the frame was the flat caps of a brick,** see
   [one detail per copy](#one-detail-per-copy): 23.4 instead of 7.2 ms between the houses, and
   52.8 instead of 11.7 with a billion bricks, before any other change.
+- **From far above it is still greyer than it should be.** Few enlarged bricks stand for all,
+  at random places, so some of the mortar behind them shows.
 - **Elements are counted up to 2^32,** and stay there: a brick has 12 patches, so more than
   358 million of them have no true count, and are drawn all the same.
 
@@ -674,7 +692,8 @@ saves about 1 ms per frame in the meadow.
 | The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each copy gives the same average |
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
 | Quads as far in front as the shape is long | Nothing hides them, but bricks were drawn over the windows, which are two centimetres in front of them |
-| Quads in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall |
+| Quads of all shapes in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall. It is right for flat shapes and enlarged copies |
+| Enlarged copies no closer than the closest point of the shape at its own size | Even fewer bricks over windows, but far walls lost a quarter of theirs to the mortar behind them |
 | The normal of every vertex, for enlarged copies to stay in their planes in Godot | The shader for depth grew from 1554 to 2559 instructions, and the meadow took 6% longer on an RX 7800 XT, a forest 9%. Working it out again in a branch cost 22% where nearly all copies are enlarged |
 | Keeping only copies in their planes which are more than 1.5 times as large | 0.5% faster, and bricks were over some windows again |
 | Pulling the back of enlarged copies towards the sun, to the planes it is in | It came out in front of the wall and shaded it worse than before. The back is pushed away as far as the front |
