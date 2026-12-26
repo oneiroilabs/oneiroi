@@ -150,6 +150,30 @@ Limits:
   side for Godot, which then does not cull it.
 - What is drawn is in memory twice, in the arena and in its image.
 
+## A budget for a frame
+
+The project setting `oneiroi/drawing/frame_budget_ms` is how many milliseconds a frame may take,
+16.6 for 60 frames a second and 0, the default, for as many as it needs. While frames
+take longer, everything of ours is drawn up to twice as coarse. How it does that and why it is
+about the whole frame is in [Drawing](./drawing.md#a-budget-for-the-time-of-a-frame).
+
+- **A game can change it while it runs,** as from a menu: it is read in every frame.
+- **The times are Godot's own timestamps,** which its device has read back a few frames later
+  anyway. So nothing is read back for it and nothing waits. It goes from the first
+  to the last of a frame, with our passes before the viewports, which the time Godot measures
+  for a viewport leaves out.
+- **Only two viewports have them,** the one with our camera and the window. What is drawn in others in between
+  counts as well, what comes after the last does not.
+- **While nothing moves our passes don't run,** but every change of the strain makes them run again.
+  So their last time stays in the sum, or the detail would go up and down forever.
+- **Shadows get coarser too,** unlike in our other hosts: here their detail follows from the camera's.
+- **Not in the editor.** It only draws when something changes, and what somebody works on
+  there should be as fine as it can.
+
+On an RX 7800 XT the moving meadow takes 5.7 ms. It holds a budget of 4.9 ms with a third fewer
+triangles, but not one of 3.4: twice as coarse takes 3.7. At 60 frames a second the card lowers its clock and the
+frame takes 8.7 ms, and nothing gets coarser for it.
+
 ## Graphs in scenes
 
 A file of our editor whose name ends with `.oni` is a resource of Godot, an

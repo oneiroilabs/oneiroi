@@ -98,8 +98,9 @@ straight pieces.
 
 A host can say how long the device may take for a frame. While it takes longer, everything
 is drawn coarser than what can be seen, up to twice, and finer again once there is time. It
-is off unless a host sets it: *Frame rate* under the preview of the editor, and
-`Oneiroi::frame_budget` in Bevy.
+is off unless a host sets it: *Frame rate* under the preview of the editor,
+`Oneiroi::frame_budget` in Bevy, and the project setting `oneiroi/drawing/frame_budget_ms` in
+[Godot](./godot.md#a-budget-for-a-frame).
 
 - **It is one factor, the strain.** It divides the size of the view once more, like the
   scale of the window. So it moves all limits together, and no shader knows of it.
@@ -111,7 +112,7 @@ is off unless a host sets it: *Frame rate* under the preview of the editor, and
 - **It stays between 80 and 95% of the budget** and changes nothing in there, so it does not
   swing. It rises within a few frames, falls by one in a second, and one slow frame alone
   does nothing.
-- **Shadow maps keep their detail.** Shadows which change with the load are easy to see.
+- **Shadow maps keep their detail,** except in Godot. Shadows which change with the load are easy to see.
 - **The editor refines what stands still:** 150 ms after the last change it draws once more as
   fine as can be seen. That frame is not measured, and the next drag goes on with
   the strain of the last one.
@@ -157,7 +158,6 @@ What it can't do:
   alone is over the budget, everything of ours is drawn twice as coarse for little.
 - Detail comes back slowly on purpose. After a close look it was still 1.76 times coarser
   where the frame already had a third of its time left.
-- **Not in Godot yet.**
 - A budget much shorter than the time between frames draws coarser for nothing.
 - The picture depends on the speed of the machine. So nothing which has to look the same
   twice, such as a picture which is saved or a benchmark, should have one.

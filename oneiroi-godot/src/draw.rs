@@ -44,6 +44,10 @@ use self::{
 };
 use crate::device::{GodotExecutor, pipelines::Pass};
 
+/// The timestamps before and after our passes, as the visual profiler of Godot shows them.
+pub const DETAIL: &str = "Oneiroi Detail";
+pub const END: &str = "Oneiroi End";
+
 /// How far a surface may be off on screen, in pixels, and what casts shadows: those have
 /// soft edges.
 const ERRORS: [f32; 2] = [0.5, 1.0];
@@ -486,7 +490,7 @@ impl SurfaceStage {
             return;
         }
         // As the visual profiler of Godot shows it.
-        rd.capture_timestamp("Oneiroi Detail");
+        rd.capture_timestamp(DETAIL);
         for (at, steps) in STEPS.into_iter().enumerate() {
             // Those which only find what is around a block once are most often not needed.
             let has = |step: &&Step| seen.iter().any(|seen| seen.surface.has(**step));
@@ -510,7 +514,7 @@ impl SurfaceStage {
             }
             rd.compute_list_end();
         }
-        rd.capture_timestamp("Oneiroi End");
+        rd.capture_timestamp(END);
         for group in &self.groups {
             group.draw_again();
         }
