@@ -30,7 +30,7 @@ fn distribute_position(index: u32, p: vec3<f32>) -> vec3<f32> {{
 
 // The normal, and the tangent along `u` without what of it leans into the
 // normal, from the neighbouring points.
-fn distribute_frame(index: u32, p: vec3<f32>) -> DistributeFrame {{
+fn distribute_pose(index: u32, p: vec3<f32>) -> DistributePose {{
     let point = surface_point(element(index), p.xy);
     let low = max(p.x - DISTRIBUTE_STEP, 0.0);
     let high = min(p.x + DISTRIBUTE_STEP, 1.0);
@@ -38,7 +38,7 @@ fn distribute_frame(index: u32, p: vec3<f32>) -> DistributeFrame {{
         - distribute_position(index, vec3<f32>(low, p.y, 0.0));
     let normal = distribute_normalized(point.normal);
     let tangent = distribute_normalized(along - normal * dot(along, normal));
-    return DistributeFrame(point.position, tangent, normal);
+    return DistributePose(point.position, tangent, normal);
 }}
 "
     );

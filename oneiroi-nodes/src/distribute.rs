@@ -16,10 +16,7 @@ use std::ops::Range;
 use glam::Vec3;
 
 use crate::{
-    curve::{
-        EvaluatedFrame, SweptPatch, TubePatch,
-        nurbs::{CurveSegment, MovingFrame},
-    },
+    curve::{Pose, SweptPatch, TubePatch, nurbs::CurveSegment},
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
     surface::Surface,
@@ -47,25 +44,25 @@ pub trait Distributable: DataType + Send + Sync {
     /// How many parameters `domain` has, or `None` without it.
     fn dims(domain: Domain) -> Option<u32>;
 
-    /// The frame at `p` of `domain`, each parameter of it in `0..=1`; those
+    /// The pose at `p` of `domain`, each parameter of it in `0..=1`; those
     /// beyond [`Distributable::dims`] are ignored. The normal points out of
     /// a surface, the tangent along the first parameter.
-    fn frame(&self, domain: Domain, p: Vec3) -> MovingFrame;
+    fn pose(&self, domain: Domain, p: Vec3) -> Pose;
 
-    /// The position of [`Distributable::frame`], without the rest of it.
+    /// The position of [`Distributable::pose`], without the rest of it.
     fn position(&self, domain: Domain, p: Vec3) -> Vec3;
 }
 
-/// The frame of a surface at `u` and `v`: its normal, the tangent along
+/// The pose of a surface at `u` and `v`: its normal, the tangent along
 /// `u`, found from the neighbouring points.
-fn surface_frame<S: Surface>(patch: &S, u: f32, v: f32) -> MovingFrame {
+fn surface_pose<S: Surface>(patch: &S, u: f32, v: f32) -> Pose {
     let (position, normal) = patch.point(u, v);
     let (low, high) = ((u - STEP).max(0.0), (u + STEP).min(1.0));
     let along = patch.point(high, v).0 - patch.point(low, v).0;
     let normal = normal.normalize_or_zero();
     // Along `u` without what of it leans into the normal.
     let tangent = (along - normal * along.dot(normal)).normalize_or_zero();
-    MovingFrame {
+    Pose {
         position,
         tangent,
         normal,
@@ -85,8 +82,8 @@ macro_rules! surfaces {
                 }
             }
 
-            fn frame(&self, _domain: Domain, p: Vec3) -> MovingFrame {
-                surface_frame(self, p.x, p.y)
+            fn pose(&self, _domain: Domain, p: Vec3) -> Pose {
+                surface_pose(self, p.x, p.y)
             }
 
             fn position(&self, _domain: Domain, p: Vec3) -> Vec3 {
@@ -120,8 +117,8 @@ impl Distributable for CurveSegment {
         }
     }
 
-    fn frame(&self, _domain: Domain, p: Vec3) -> MovingFrame {
-        CurveSegment::frame(self, p.x)
+    fn pose(&self, _domain: Domain, p: Vec3) -> Pose {
+        CurveSegment::pose(self, p.x)
     }
 
     fn position(&self, _domain: Domain, p: Vec3) -> Vec3 {
@@ -188,7 +185,7 @@ impl PointId {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub id: PointId,
-    pub frame: EvaluatedFrame,
+    pub pose: Pose,
 }
 
 /// An element of a shape with its [`Recipe`]: what Distribute Points gives. The
@@ -500,7 +497,7 @@ pub fn spread<D: Distributable>(element: &Distributed<D>, points: &mut Vec<Point
                 }
                 points.push(Point {
                     id,
-                    frame: source.frame(domain, p).into(),
+                    pose: source.pose(domain, p),
                 });
             }
         }
@@ -532,5 +529,5 @@ fn place(cell: [u32; 3], tier: u32, dims: u32, hash: u32, recipe: &Recipe) -> Ve
 /// Where a point is, for tests.
 #[cfg(test)]
 pub(crate) fn position(point: &Point) -> Vec3 {
-    MovingFrame::from(point.frame).position
+    point.pose.position
 }

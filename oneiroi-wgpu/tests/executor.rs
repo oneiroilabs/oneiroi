@@ -12,13 +12,13 @@ use oneiroi_core::{
     program::{ProgramBuilder, ProgramId},
 };
 use oneiroi_nodes::curve::{
-    ControlPoint, EvaluatedFrame, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH,
+    ControlPoint, NURBS, NURBS_BATCH, Pose, SAMPLE_CURVE, SAMPLE_CURVE_BATCH,
     nurbs::clamped_uniform_knots,
 };
 use oneiroi_wgpu::{GpuExecutor, GpuStats, LevelStats};
 
-/// Floats in one frame, so lengths below count frames.
-const FLOATS: usize = size_of::<EvaluatedFrame>() / 4;
+/// Floats in one pose, so lengths below count poses.
+const FLOATS: usize = size_of::<Pose>() / 4;
 
 /// Nodes on the GPU, nodes on the CPU, compute passes and downloads.
 fn counts(stats: GpuStats) -> (usize, usize, usize, usize) {
@@ -82,7 +82,7 @@ fn points(count: usize) -> Vec<ControlPoint> {
         .collect()
 }
 
-/// `count` frames along every curve of `segments`.
+/// `count` poses along every curve of `segments`.
 fn sample(b: &mut ProgramBuilder, segments: SlotId, count: SlotId) -> SlotId {
     let spacing = b.constant::<f32>(&[0.0]);
     let t = b.constant::<f32>(&[]);
@@ -90,22 +90,22 @@ fn sample(b: &mut ProgramBuilder, segments: SlotId, count: SlotId) -> SlotId {
         .unwrap()[0]
 }
 
-/// The frames of a curve through `count` points.
+/// The poses of a curve through `count` points.
 fn program<E: Executor>(engine: &mut Engine<E>, count: usize) -> ProgramId {
     let mut b = ProgramBuilder::new("frames");
     let points = b.param("points", &points(count));
     let knots = b.constant(&clamped_uniform_knots(count));
     let samples = b.param_one_of::<u32>("samples", 8);
     let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
-    let frames = sample(&mut b, segments, samples);
-    b.output("frames", frames);
+    let poses = sample(&mut b, segments, samples);
+    b.output("frames", poses);
     engine.add_program(b.finish())
 }
 
-fn frames<E: Executor>(engine: &mut Engine<E>, instance: &mut Instance) -> Vec<f32> {
+fn poses<E: Executor>(engine: &mut Engine<E>, instance: &mut Instance) -> Vec<f32> {
     engine.evaluate([&mut *instance]);
-    let frames = engine.fetch::<EvaluatedFrame>(instance, "frames").unwrap();
-    bytemuck::cast_slice(frames).to_vec()
+    let poses = engine.fetch::<Pose>(instance, "frames").unwrap();
+    bytemuck::cast_slice(poses).to_vec()
 }
 
 fn assert_close(gpu: &[f32], cpu: &[f32]) {
@@ -115,13 +115,13 @@ fn assert_close(gpu: &[f32], cpu: &[f32]) {
         .zip(cpu)
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max);
-    // Frames are carried along the curve from segment to segment, so on a
+    // Poses are carried along the curve from segment to segment, so on a
     // long one both backends drift apart a little.
     assert!(worst < 1e-3, "the backends are {worst} apart");
 }
 
 #[test]
-fn both_backends_compute_the_same_frames() {
+fn both_backends_compute_the_same_poses() {
     let Some(mut gpu) = gpu() else {
         return;
     };
@@ -132,18 +132,15 @@ fn both_backends_compute_the_same_frames() {
         let mut on_gpu = gpu.instantiate(gpu_program);
         let mut on_cpu = cpu.instantiate(cpu_program);
 
-        let a = frames(&mut gpu, &mut on_gpu);
-        let b = frames(&mut cpu, &mut on_cpu);
+        let a = poses(&mut gpu, &mut on_gpu);
+        let b = poses(&mut cpu, &mut on_cpu);
         assert_eq!(a.len(), 8 * FLOATS);
         assert_close(&a, &b);
 
         // More samples than one workgroup covers.
         gpu.set_param(&mut on_gpu, "samples", &[100u32]).unwrap();
         cpu.set_param(&mut on_cpu, "samples", &[100u32]).unwrap();
-        assert_close(
-            &frames(&mut gpu, &mut on_gpu),
-            &frames(&mut cpu, &mut on_cpu),
-        );
+        assert_close(&poses(&mut gpu, &mut on_gpu), &poses(&mut cpu, &mut on_cpu));
     }
 
     assert!(gpu.executor().errors().is_empty());
@@ -157,18 +154,18 @@ fn nodes_run_once_on_the_gpu() {
     let program = program(&mut gpu, 9);
     let mut instance = gpu.instantiate(program);
 
-    // The curve and its frames are made on the GPU: the pieces of the
-    // curve, its segments, and the frames, a pass each. Where the segments
-    // and the frames of each curve start the CPU knows without a pass.
-    frames(&mut gpu, &mut instance);
+    // The curve and its poses are made on the GPU: the pieces of the
+    // curve, its segments, and the poses, a pass each. Where the segments
+    // and the poses of each curve start the CPU knows without a pass.
+    poses(&mut gpu, &mut instance);
     assert_eq!(counts(gpu.executor().stats()), (2, 0, 3, 1));
 
     // What is in the store already is not computed again.
-    frames(&mut gpu, &mut instance);
+    poses(&mut gpu, &mut instance);
     assert_eq!(counts(gpu.executor().stats()), (2, 0, 3, 1));
 
     gpu.set_param(&mut instance, "samples", &[3u32]).unwrap();
-    assert_eq!(frames(&mut gpu, &mut instance).len(), 3 * FLOATS);
+    assert_eq!(poses(&mut gpu, &mut instance).len(), 3 * FLOATS);
     assert_eq!(counts(gpu.executor().stats()), (3, 0, 4, 2));
 }
 
@@ -203,12 +200,12 @@ fn a_value_asked_for_arrives_later() {
     assert!(store.is_resident(key));
     assert_eq!(executor.stats().downloads, 1);
 
-    let arrived = frames(&mut gpu, &mut instance);
+    let arrived = poses(&mut gpu, &mut instance);
     assert_eq!(gpu.executor().stats().downloads, 1);
     let mut cpu = Engine::default();
     let program = self::program(&mut cpu, 9);
     let mut instance = cpu.instantiate(program);
-    assert_close(&arrived, &frames(&mut cpu, &mut instance));
+    assert_close(&arrived, &poses(&mut cpu, &mut instance));
 }
 
 /// Work list, nodes, nodes on the GPU, dispatches and downloads of each level
@@ -237,14 +234,14 @@ fn each_run_says_what_its_levels_ran() {
     let program = program(&mut gpu, 9);
     let mut instance = gpu.instantiate(program);
 
-    // The curve, then its frames, which read it: two levels of one work list.
+    // The curve, then its poses, which read it: two levels of one work list.
     // The curve takes two passes, its pieces and its segments.
-    frames(&mut gpu, &mut instance);
+    poses(&mut gpu, &mut instance);
     assert_eq!(levels(&gpu), [(0, 1, 1, 2, 0), (0, 1, 1, 1, 0)]);
 
-    // Only the frames run again: the levels before are forgotten.
+    // Only the poses run again: the levels before are forgotten.
     gpu.set_param(&mut instance, "samples", &[3u32]).unwrap();
-    frames(&mut gpu, &mut instance);
+    poses(&mut gpu, &mut instance);
     assert_eq!(levels(&gpu), [(0, 1, 1, 1, 0)]);
 }
 
@@ -290,9 +287,9 @@ fn metrics_off_measure_nothing_and_change_nothing() {
     off.executor_mut().set_metrics(Metrics::Off);
     let (a, b) = (program(&mut off, 9), program(&mut on, 9));
     let (mut a, mut b) = (off.instantiate(a), on.instantiate(b));
-    let off_frames = frames(&mut off, &mut a);
-    let on_frames = frames(&mut on, &mut b);
-    assert_eq!(off_frames, on_frames);
+    let off_poses = poses(&mut off, &mut a);
+    let on_poses = poses(&mut on, &mut b);
+    assert_eq!(off_poses, on_poses);
     // What is counted anyway is, what has to be timed is not.
     assert_eq!(off.executor().stats(), on.executor().stats());
     assert!(off.executor().levels().is_empty());
@@ -312,7 +309,7 @@ fn small_work_the_cpu_can_read_runs_there() {
     let (gpu_program, cpu_program) = (program(&mut gpu, 9), program(&mut cpu, 9));
     let (mut a, mut b) = (gpu.instantiate(gpu_program), cpu.instantiate(cpu_program));
 
-    // The curve and a few frames are smaller than what the device is
+    // The curve and a few poses are smaller than what the device is
     // worth: the CPU makes them, and nothing goes to the device or comes
     // back from it.
     gpu.evaluate([&mut a]);
@@ -323,11 +320,11 @@ fn small_work_the_cpu_can_read_runs_there() {
     );
     cpu.evaluate([&mut b]);
     assert_close(
-        bytemuck::cast_slice(gpu.fetch::<EvaluatedFrame>(&a, "frames").unwrap()),
-        bytemuck::cast_slice(cpu.read::<EvaluatedFrame>(&b, "frames").unwrap()),
+        bytemuck::cast_slice(gpu.fetch::<Pose>(&a, "frames").unwrap()),
+        bytemuck::cast_slice(cpu.read::<Pose>(&b, "frames").unwrap()),
     );
 
-    // Many frames are made on the device, from the curve the CPU made,
+    // Many poses are made on the device, from the curve the CPU made,
     // which goes up instead of anything coming back.
     let samples = 4096u32;
     gpu.set_param(&mut a, "samples", &[samples]).unwrap();
@@ -338,9 +335,9 @@ fn small_work_the_cpu_can_read_runs_there() {
         (stats.gpu, stats.cpu, stats.submits, stats.downloads),
         (1, 2, 1, 0)
     );
-    assert_close(&frames(&mut gpu, &mut a), &frames(&mut cpu, &mut b));
+    assert_close(&poses(&mut gpu, &mut a), &poses(&mut cpu, &mut b));
 
-    // Where handing work over costs nothing, a few frames go there too.
+    // Where handing work over costs nothing, a few poses go there too.
     gpu.executor_mut().set_prices(Prices {
         submit: 0.0,
         record: 0.0,
@@ -373,20 +370,20 @@ fn calls_of_one_node_share_a_pass() {
     }
 
     // The pieces of five curves in a single pass, their segments in
-    // another, then all of their frames in a third.
+    // another, then all of their poses in a third.
     assert_eq!(gpu.evaluate(&mut on_gpu), 10);
     assert_eq!(counts(gpu.executor().stats()), (10, 0, 3, 0));
 
     cpu.evaluate(&mut on_cpu);
     for (a, b) in on_gpu.iter().zip(&on_cpu) {
-        let a = gpu.fetch::<EvaluatedFrame>(a, "frames").unwrap();
-        let b = cpu.read::<EvaluatedFrame>(b, "frames").unwrap();
+        let a = gpu.fetch::<Pose>(a, "frames").unwrap();
+        let b = cpu.read::<Pose>(b, "frames").unwrap();
         assert_close(bytemuck::cast_slice(a), bytemuck::cast_slice(b));
     }
 }
 
 /// A long curve sampled finely among many short ones gets a dispatch of its
-/// own, and all of them their own frames.
+/// own, and all of them their own poses.
 #[test]
 fn a_large_call_does_not_pad_the_small_ones() {
     let (Some(mut gpu), mut cpu) = (gpu(), Engine::default()) else {
@@ -403,15 +400,15 @@ fn a_large_call_does_not_pad_the_small_ones() {
         on_gpu.push(a);
         on_cpu.push(b);
     }
-    // The curve is the same for all, made in two dispatches. The frames
+    // The curve is the same for all, made in two dispatches. The poses
     // take one for the long one and one for the others.
     gpu.evaluate(&mut on_gpu);
     assert_eq!(counts(gpu.executor().stats()), (41, 0, 4, 0));
 
     cpu.evaluate(&mut on_cpu);
     for (a, b) in on_gpu.iter().zip(&on_cpu) {
-        let a = gpu.fetch::<EvaluatedFrame>(a, "frames").unwrap();
-        let b = cpu.read::<EvaluatedFrame>(b, "frames").unwrap();
+        let a = gpu.fetch::<Pose>(a, "frames").unwrap();
+        let b = cpu.read::<Pose>(b, "frames").unwrap();
         assert_close(bytemuck::cast_slice(a), bytemuck::cast_slice(b));
     }
 }
@@ -423,10 +420,10 @@ fn nothing_is_made_again_once_it_runs() {
     };
     let id = program(&mut gpu, 30);
     let mut instance = gpu.instantiate(id);
-    frames(&mut gpu, &mut instance);
+    poses(&mut gpu, &mut instance);
     let warm = gpu.executor().stats();
 
-    // Every change runs the frames on the GPU again. None of it needs a
+    // Every change runs the poses on the GPU again. None of it needs a
     // buffer of its own.
     for samples in [10u32, 12, 16, 9, 30, 4] {
         gpu.set_param(&mut instance, "samples", &[samples]).unwrap();
@@ -454,20 +451,20 @@ fn edge_cases_match_the_cpu() {
     let mut on_gpu = gpu.instantiate(gpu_program);
     let mut on_cpu = cpu.instantiate(cpu_program);
 
-    // A single frame is at the start, none at all is nothing.
+    // A single pose is at the start, none at all is nothing.
     for (samples, expected) in [(0u32, 0), (1, 1), (2, 2)] {
         gpu.set_param(&mut on_gpu, "samples", &[samples]).unwrap();
         cpu.set_param(&mut on_cpu, "samples", &[samples]).unwrap();
-        let a = frames(&mut gpu, &mut on_gpu);
+        let a = poses(&mut gpu, &mut on_gpu);
         assert_eq!(a.len(), expected * FLOATS);
-        assert_close(&a, &frames(&mut cpu, &mut on_cpu));
+        assert_close(&a, &poses(&mut cpu, &mut on_cpu));
     }
 
     // Three points are no curve, so there is nothing to sample.
     gpu.set_param(&mut on_gpu, "points", &points(3)).unwrap();
-    assert!(frames(&mut gpu, &mut on_gpu).is_empty());
+    assert!(poses(&mut gpu, &mut on_gpu).is_empty());
 
-    // A straight line has no curvature to derive a frame from.
+    // A straight line has no curvature to derive a pose from.
     let line: Vec<_> = (0..6)
         .map(|i| ControlPoint::at(glam::Vec3::X * i as f32))
         .collect();
@@ -475,9 +472,9 @@ fn edge_cases_match_the_cpu() {
     cpu.set_param(&mut on_cpu, "points", &line).unwrap();
     gpu.set_param(&mut on_gpu, "samples", &[5u32]).unwrap();
     cpu.set_param(&mut on_cpu, "samples", &[5u32]).unwrap();
-    let a = frames(&mut gpu, &mut on_gpu);
+    let a = poses(&mut gpu, &mut on_gpu);
     assert!(a.iter().all(|value| value.is_finite()));
-    assert_close(&a, &frames(&mut cpu, &mut on_cpu));
+    assert_close(&a, &poses(&mut cpu, &mut on_cpu));
 }
 
 mod staying_on_the_gpu {
@@ -485,20 +482,19 @@ mod staying_on_the_gpu {
     use oneiroi_core::node::{
         DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl,
     };
-    use oneiroi_nodes::curve::nurbs::MovingFrame;
 
     use super::*;
 
     fn positions(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         let positions: Vec<_> = inputs
-            .get::<EvaluatedFrame>(0)
+            .get::<Pose>(0)
             .iter()
-            .map(|frame| MovingFrame::from(*frame).position)
+            .map(|pose| pose.position)
             .collect();
         outputs.set(0, &positions);
     }
 
-    const INPUTS: &[PortDecl] = &[PortDecl::new::<EvaluatedFrame>("frames")];
+    const INPUTS: &[PortDecl] = &[PortDecl::new::<Pose>("frames")];
     const OUTPUTS: &[PortDecl] = &[PortDecl::new::<Vec3>("positions")];
 
     /// Reads what another kernel computed.
@@ -542,9 +538,9 @@ mod staying_on_the_gpu {
         let knots = b.constant(&clamped_uniform_knots(9));
         let samples = b.constant::<u32>(&[8]);
         let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
-        let frames = sample(&mut b, segments, samples);
-        let positions = b.node(last, &[frames]).unwrap()[0];
-        b.output("frames", frames);
+        let poses = sample(&mut b, segments, samples);
+        let positions = b.node(last, &[poses]).unwrap()[0];
+        b.output("frames", poses);
         b.output("positions", positions);
         engine.add_program(b.finish())
     }
@@ -557,10 +553,10 @@ mod staying_on_the_gpu {
             cpu.set_param(&mut instance, "points", points).unwrap();
         }
         cpu.evaluate([&mut instance]);
-        let frames = cpu.read::<EvaluatedFrame>(&instance, "frames").unwrap();
+        let poses = cpu.read::<Pose>(&instance, "frames").unwrap();
         (
             cpu.read::<Vec3>(&instance, "positions").unwrap().to_vec(),
-            bytemuck::cast_slice(frames).to_vec(),
+            bytemuck::cast_slice(poses).to_vec(),
         )
     }
 
@@ -581,14 +577,14 @@ mod staying_on_the_gpu {
         // Three kernels ran, the curve in two passes and the others in one
         // each, and nothing came back.
         assert_eq!(counts(gpu.executor().stats()), (3, 0, 4, 0));
-        assert!(gpu.read::<EvaluatedFrame>(&instance, "frames").is_none());
+        assert!(gpu.read::<Pose>(&instance, "frames").is_none());
         assert!(gpu.read::<Vec3>(&instance, "positions").is_none());
 
         // Only what is asked for is brought back.
         let positions = gpu.fetch::<Vec3>(&instance, "positions").unwrap().to_vec();
         close(&positions, &reference(None).0);
         assert_eq!(gpu.executor().stats().downloads, 1);
-        assert!(gpu.read::<EvaluatedFrame>(&instance, "frames").is_none());
+        assert!(gpu.read::<Pose>(&instance, "frames").is_none());
 
         // Once it is here it stays here.
         gpu.fetch::<Vec3>(&instance, "positions").unwrap();
@@ -605,7 +601,7 @@ mod staying_on_the_gpu {
         let mut instance = gpu.instantiate(program);
         gpu.evaluate([&mut instance]);
 
-        // The frames were brought back for the node which has no kernel.
+        // The poses were brought back for the node which has no kernel.
         assert_eq!(counts(gpu.executor().stats()), (2, 1, 3, 1));
         close(
             gpu.read::<Vec3>(&instance, "positions").unwrap(),
@@ -618,10 +614,10 @@ mod staying_on_the_gpu {
         let Some(mut gpu) = gpu() else {
             return;
         };
-        // The positions of the frames, one curve at a time.
+        // The positions of the poses, one curve at a time.
         let mut b = ProgramBuilder::new("one position");
-        let frame = b.param::<EvaluatedFrame>("frame", &[]);
-        let position = b.node(&ON_GPU, &[frame]).unwrap()[0];
+        let pose = b.param::<Pose>("pose", &[]);
+        let position = b.node(&ON_GPU, &[pose]).unwrap()[0];
         b.output("positions", position);
         let one = gpu.add_program(b.finish());
 
@@ -630,16 +626,16 @@ mod staying_on_the_gpu {
         let knots = b.constant(&clamped_uniform_knots(9));
         let samples = b.constant::<u32>(&[8]);
         let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
-        let frames = sample(&mut b, segments, samples);
+        let poses = sample(&mut b, segments, samples);
         let positions = b
-            .for_each(gpu.programs(), one, &[Some(frames)], 0, 1000)
+            .for_each(gpu.programs(), one, &[Some(poses)], 0, 1000)
             .unwrap();
         b.output("positions", positions[0]);
         let id = gpu.add_program(b.finish());
         let mut instance = gpu.instantiate(id);
         gpu.evaluate([&mut instance]);
 
-        // The frames never came over: those of each curve were read where
+        // The poses never came over: those of each curve were read where
         // they are. Where each curve starts, to know how often to run, the
         // CPU knew already.
         assert_eq!(gpu.executor().stats().downloads, 0);
@@ -660,7 +656,7 @@ mod staying_on_the_gpu {
         gpu.evaluate([&mut first]);
 
         // More curves are built on the CPU and uploaded into the pages
-        // which hold the frames of the first one.
+        // which hold the poses of the first one.
         for count in 0..6 {
             let moved: Vec<_> = points(9)
                 .into_iter()
@@ -675,8 +671,8 @@ mod staying_on_the_gpu {
             );
         }
 
-        let frames = gpu.fetch::<EvaluatedFrame>(&first, "frames").unwrap();
-        assert_close(bytemuck::cast_slice(frames), &reference(None).1);
+        let poses = gpu.fetch::<Pose>(&first, "frames").unwrap();
+        assert_close(bytemuck::cast_slice(poses), &reference(None).1);
     }
 }
 
@@ -686,18 +682,18 @@ mod for_each {
 
     use super::*;
 
-    /// 16 frames along a curve.
+    /// 16 poses along a curve.
     fn one_curve<E: Executor>(engine: &mut Engine<E>) -> ProgramId {
         let mut b = ProgramBuilder::new("one curve");
         let segments = b.param::<CurveSegment>("segments", &[]);
         let samples = b.constant::<u32>(&[16]);
-        let frames = sample(&mut b, segments, samples);
-        b.output("frames", frames);
+        let poses = sample(&mut b, segments, samples);
+        b.output("frames", poses);
         engine.add_program(b.finish())
     }
 
-    /// The frames of two curves, made one curve at a time and gathered,
-    /// and the same frames made at once.
+    /// The poses of two curves, made one curve at a time and gathered,
+    /// and the same poses made at once.
     fn program<E: Executor>(engine: &mut Engine<E>) -> ProgramId {
         let one = one_curve(engine);
         let mut b = ProgramBuilder::new("each curve");
@@ -724,9 +720,9 @@ mod for_each {
         engine.add_program(b.finish())
     }
 
-    fn frames<E: Executor>(engine: &mut Engine<E>, instance: &Instance, name: &str) -> Vec<f32> {
-        let frames = engine.fetch::<EvaluatedFrame>(instance, name).unwrap();
-        bytemuck::cast_slice(frames).to_vec()
+    fn poses<E: Executor>(engine: &mut Engine<E>, instance: &Instance, name: &str) -> Vec<f32> {
+        let poses = engine.fetch::<Pose>(instance, name).unwrap();
+        bytemuck::cast_slice(poses).to_vec()
     }
 
     #[test]
@@ -744,16 +740,16 @@ mod for_each {
         gpu.evaluate([&mut a]);
         cpu.evaluate([&mut b]);
 
-        let each = frames(&mut gpu, &a, "each");
+        let each = poses(&mut gpu, &a, "each");
         assert_eq!(each.len(), 2 * 16 * FLOATS);
-        assert_close(&each, &frames(&mut cpu, &b, "each"));
+        assert_close(&each, &poses(&mut cpu, &b, "each"));
         // Curve by curve is the same as all at once, and the curves stay
         // apart.
         assert_eq!(gpu.groups(&a, "each"), Some(&[0, 16, 32][..]));
-        assert_close(&each, &frames(&mut gpu, &a, "whole"));
+        assert_close(&each, &poses(&mut gpu, &a, "whole"));
 
-        // Everything on the device: the curves in two passes, the frames of
-        // both in a single pass, gathered, and the frames of both at once.
+        // Everything on the device: the curves in two passes, the poses of
+        // both in a single pass, gathered, and the poses of both at once.
         // Only what was asked for came back.
         let stats = gpu.executor().stats();
         assert_eq!(
@@ -790,7 +786,7 @@ mod long_curves {
         };
         let mut cpu = Engine::default();
 
-        // Every segment carries the frame on from the one before, and both
+        // Every segment carries the pose on from the one before, and both
         // backends round a little differently on the way. The shape of the
         // curve is the same, the stored normals move apart slowly.
         let (a, b) = (segments(&mut gpu, 2000), segments(&mut cpu, 2000));
@@ -884,12 +880,12 @@ fn a_program_folds_on_the_gpu_as_on_the_cpu() {
         let knots = b.constant::<f32>(&[]);
         let curve = b.node(&NURBS, &[points, knots]).unwrap()[0];
         let samples = b.constant::<u32>(&[16]);
-        let frames = sample(&mut b, curve, samples);
+        let poses = sample(&mut b, curve, samples);
         let offset = b.param_one_of::<glam::Vec3>("offset", glam::Vec3::ZERO);
         let moved = b
             .node(&oneiroi_nodes::curve::TRANSLATE, &[curve, offset])
             .unwrap()[0];
-        b.output("frames", frames);
+        b.output("frames", poses);
         b.output("moved", moved);
         b.finish()
     };
@@ -907,11 +903,8 @@ fn a_program_folds_on_the_gpu_as_on_the_cpu() {
         cpu.evaluate([&mut a]);
         gpu.evaluate([&mut b]);
         use oneiroi_nodes::curve::nurbs::CurveSegment as Segment;
-        let frames = numbers::<_, EvaluatedFrame>(&mut gpu, &b, "frames");
-        assert_close(
-            &frames,
-            &numbers::<_, EvaluatedFrame>(&mut cpu, &a, "frames"),
-        );
+        let poses = numbers::<_, Pose>(&mut gpu, &b, "frames");
+        assert_close(&poses, &numbers::<_, Pose>(&mut cpu, &a, "frames"));
         let moved = numbers::<_, Segment>(&mut gpu, &b, "moved");
         assert_close(&moved, &numbers::<_, Segment>(&mut cpu, &a, "moved"));
     }
@@ -944,10 +937,7 @@ fn values_are_right_while_kernels_compile_in_the_background() {
     // which has to come out the same either way.
     let (gpu_program, cpu_program) = (program(&mut gpu, 30), program(&mut cpu, 30));
     let (mut on_gpu, mut on_cpu) = (gpu.instantiate(gpu_program), cpu.instantiate(cpu_program));
-    assert_close(
-        &frames(&mut gpu, &mut on_gpu),
-        &frames(&mut cpu, &mut on_cpu),
-    );
+    assert_close(&poses(&mut gpu, &mut on_gpu), &poses(&mut cpu, &mut on_cpu));
     let before = gpu.executor().stats();
     assert_eq!(before.gpu + before.cpu, 2);
 
@@ -961,10 +951,7 @@ fn values_are_right_while_kernels_compile_in_the_background() {
     );
     gpu.set_param(&mut on_gpu, "samples", &[40u32]).unwrap();
     cpu.set_param(&mut on_cpu, "samples", &[40u32]).unwrap();
-    assert_close(
-        &frames(&mut gpu, &mut on_gpu),
-        &frames(&mut cpu, &mut on_cpu),
-    );
+    assert_close(&poses(&mut gpu, &mut on_gpu), &poses(&mut cpu, &mut on_cpu));
     let after = gpu.executor().stats();
     assert_eq!((after.gpu - before.gpu, after.cpu - before.cpu), (1, 0));
 }
@@ -978,7 +965,7 @@ mod join {
 
     use super::*;
 
-    /// Two curves of their own, joined, and the frames along each.
+    /// Two curves of their own, joined, and the poses along each.
     fn program<E: Executor>(engine: &mut Engine<E>) -> ProgramId {
         let mut b = ProgramBuilder::new("joined curves");
         let curve = |b: &mut ProgramBuilder, name: &str, count: usize, x: f32| {
@@ -994,11 +981,11 @@ mod join {
         let joined = b.join(&[one, two]).unwrap();
         let samples = b.constant::<u32>(&[16]);
         let (spacing, t) = (b.constant::<f32>(&[0.0]), b.constant::<f32>(&[]));
-        let frames = b
+        let poses = b
             .node(&SAMPLE_CURVE_BATCH, &[joined, samples, spacing, t])
             .unwrap()[0];
         b.output("joined", joined);
-        b.output("frames", frames);
+        b.output("frames", poses);
         engine.add_program(b.finish())
     }
 
@@ -1023,12 +1010,11 @@ mod join {
         // The curves the backends made differ in their last bits only.
         let joined: Vec<f32> = gpu.fetch::<f32>(&a, "joined").unwrap().to_vec();
         assert_close(&joined, cpu.read::<f32>(&b, "joined").unwrap());
-        let frames: Vec<f32> =
-            bytemuck::cast_slice(gpu.fetch::<EvaluatedFrame>(&a, "frames").unwrap()).to_vec();
-        assert_eq!(frames.len(), 2 * 16 * FLOATS);
-        let expected: &[f32] =
-            bytemuck::cast_slice(cpu.read::<EvaluatedFrame>(&b, "frames").unwrap());
-        assert_close(&frames, expected);
+        let poses: Vec<f32> =
+            bytemuck::cast_slice(gpu.fetch::<Pose>(&a, "frames").unwrap()).to_vec();
+        assert_eq!(poses.len(), 2 * 16 * FLOATS);
+        let expected: &[f32] = bytemuck::cast_slice(cpu.read::<Pose>(&b, "frames").unwrap());
+        assert_close(&poses, expected);
     }
 
     #[test]
@@ -1044,7 +1030,7 @@ mod join {
         gpu.evaluate([&mut a]);
         cpu.evaluate([&mut b]);
 
-        // Both curves, their join and the frames: nothing on the device.
+        // Both curves, their join and the poses: nothing on the device.
         let stats = gpu.executor().stats();
         assert_eq!(
             (stats.cpu, stats.submits, stats.downloads),
@@ -1178,7 +1164,7 @@ fn values_larger_than_a_binding_or_a_buffer_are_made_on_the_cpu() {
     executor.set_processor_choice(oneiroi_wgpu::ProcessorChoice::Device);
     let mut gpu = Engine::new(executor);
     let programs = (program(&mut gpu, 6), program(&mut cpu, 6));
-    let mebibyte = (1 << 20) / size_of::<EvaluatedFrame>() as u32;
+    let mebibyte = (1 << 20) / size_of::<Pose>() as u32;
     for (samples, on_device, page, whole) in [
         (mebibyte, 1, true, true),
         // Not to be bound as a whole, but there to be drawn in parts.
@@ -1203,8 +1189,8 @@ fn values_larger_than_a_binding_or_a_buffer_are_made_on_the_cpu() {
         assert_eq!(executor.page(index).is_some(), page, "{samples} samples");
         assert_eq!(executor.whole_page(index).is_some(), whole);
 
-        let a = gpu.fetch::<EvaluatedFrame>(&a, "frames").unwrap();
-        let b = cpu.read::<EvaluatedFrame>(&b, "frames").unwrap();
+        let a = gpu.fetch::<Pose>(&a, "frames").unwrap();
+        let b = cpu.read::<Pose>(&b, "frames").unwrap();
         assert_eq!(b.len(), samples as usize);
         assert_close(bytemuck::cast_slice(a), bytemuck::cast_slice(b));
     }
@@ -1242,7 +1228,7 @@ fn many_values_are_moved_through_several_buffers() {
     executor.set_processor_choice(oneiroi_wgpu::ProcessorChoice::Device);
     let mut gpu = Engine::new(executor);
     let programs = (program(&mut gpu, 6), program(&mut cpu, 6));
-    let samples = |n: u32| (1 << 20) / size_of::<EvaluatedFrame>() as u32 - n;
+    let samples = |n: u32| (1 << 20) / size_of::<Pose>() as u32 - n;
     let mut on_gpu = Vec::new();
     for n in 0..6 {
         let mut instance = gpu.instantiate(programs.0);
@@ -1272,9 +1258,9 @@ fn many_values_are_moved_through_several_buffers() {
         cpu.set_param(&mut instance, "samples", &[samples(n as u32)])
             .unwrap();
         cpu.evaluate([&mut instance]);
-        let expected = cpu.read::<EvaluatedFrame>(&instance, "frames").unwrap();
-        let frames = store.read::<EvaluatedFrame>(*key).expect("it came down");
-        assert_close(bytemuck::cast_slice(frames), bytemuck::cast_slice(expected));
+        let expected = cpu.read::<Pose>(&instance, "frames").unwrap();
+        let poses = store.read::<Pose>(*key).expect("it came down");
+        assert_close(bytemuck::cast_slice(poses), bytemuck::cast_slice(expected));
     }
     for (n, key) in inserted.iter().enumerate() {
         let location = store.get(*key).unwrap();

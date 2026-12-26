@@ -48,8 +48,8 @@ macro_rules! wgsl {
     }};
 }
 
-/// The values of a `#[repr(u32)]` enum as WGSL constants, `Align_Frame` for
-/// `Align::Frame`, so a shader never repeats their numbers. All variants
+/// The values of a `#[repr(u32)]` enum as WGSL constants, `Align_Pose` for
+/// `Align::Pose`, so a shader never repeats their numbers. All variants
 /// have to be listed.
 #[macro_export]
 macro_rules! wgsl_words {

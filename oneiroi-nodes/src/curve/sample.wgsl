@@ -1,5 +1,5 @@
 
-// How many frames every curve gets. Spacing them is left to the CPU.
+// How many poses every curve gets. Spacing them is left to the CPU.
 fn sample_curve_per_curve() -> u32 {
     if (in_t_len() > 0u) {
         return in_t_len();
@@ -7,7 +7,7 @@ fn sample_curve_per_curve() -> u32 {
     return in_count(0u);
 }
 
-// How far along its curve a frame is, as a fraction of the length.
+// How far along its curve a pose is, as a fraction of the length.
 fn sample_curve_fraction(sample: u32, per: u32) -> f32 {
     if (in_t_len() > 0u) {
         return clamp(in_t(sample), 0.0, 1.0);
@@ -18,7 +18,7 @@ fn sample_curve_fraction(sample: u32, per: u32) -> f32 {
     return f32(sample) / f32(per - 1u);
 }
 
-fn sample_curve_frames(index: u32) -> EvaluatedFrame {
+fn sample_curve_poses(index: u32) -> Pose {
     let per = sample_curve_per_curve();
     let curve = index / per;
     let start = in_segments_start(curve);
@@ -42,8 +42,8 @@ fn sample_curve_frames(index: u32) -> EvaluatedFrame {
     }
     let segment = in_segments(min(low, end - 1u));
     let local = distance - (segment.cumulative_length - segment.length);
-    let frame = curve_frame(segment, curve_u_at_distance(segment, local));
-    return EvaluatedFrame(frame.position, frame.tangent, frame.normal, frame.binormal);
+    let pose = curve_pose(segment, curve_u_at_distance(segment, local));
+    return Pose(pose.position, pose.tangent, pose.normal, pose.binormal);
 }
 
 fn sample_curve_offsets(curve: u32) -> u32 {

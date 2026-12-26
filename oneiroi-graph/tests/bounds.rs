@@ -13,9 +13,8 @@ use oneiroi_core::{
 use oneiroi_graph::{Library, examples};
 use oneiroi_nodes::{
     curve::{
-        CURVE_2D, ControlPoint, EvaluatedFrame, NURBS, Outline, POLYLINE, SWEEP, SweptPatch,
-        TO_CONTROL_POINTS, TO_CURVE, TO_FRAMES, TRANSLATE, TubePatch,
-        nurbs::{CurveSegment, MovingFrame},
+        CURVE_2D, ControlPoint, NURBS, Outline, POLYLINE, Pose, SWEEP, SweptPatch,
+        TO_CONTROL_POINTS, TO_CURVE, TO_POSES, TRANSLATE, TubePatch, nurbs::CurveSegment,
     },
     distribute::{Distributable, Distributed, Scattered, pcg, spread, unit},
     instance::{INSTANCE, TRANSFORM, Variation, aligned},
@@ -98,7 +97,7 @@ fn points_of(ty: &TypeInfo, words: &[u32]) -> Option<Vec<Vec<Vec3>>> {
     let name = ty.name;
     with_type!(name, [Vec3], T => each::<T>(words, |point| vec![*point]));
     with_type!(name, [ControlPoint], T => each::<T>(words, |point| vec![point.position]));
-    with_type!(name, [EvaluatedFrame], T => each::<T>(words, |frame| vec![MovingFrame::from(*frame).position]));
+    with_type!(name, [Pose], T => each::<T>(words, |pose| vec![pose.position]));
     with_type!(name, [CurveSegment], T => each::<T>(words, |segment| on_curve(&[*segment])));
     with_type!(name, [Circle, Rectangle], T => each::<T>(words, |shape| on_curve(&shape.curve())));
     with_type!(name, [Sphere, Torus, Cylinder, Cone, Disk, Plane, NurbsPatch, TubePatch, SweptPatch], T => each::<T>(words, on));
@@ -124,7 +123,7 @@ fn scattered(ty: &TypeInfo, words: &[u32], shape: &[Vec3]) -> Option<Vec<Vec3>> 
                 seed: scattered.seed,
             };
             for point in points {
-                let place = aligned(&point.frame, scattered.scale, scattered.align());
+                let place = aligned(&point.pose, scattered.scale, scattered.align());
                 let place = variation.of(place, scattered.align(), point.id.hash(scattered.seed));
                 all.extend(shape.iter().map(|at| place.point(*at)));
             }
@@ -423,7 +422,7 @@ fn boxes_hold_along_a_graph_of_any_numbers() {
         // Put onto points twice, so that the second box is of copies.
         let places: Vec<Vec3> = (0..5).map(|_| random.point(9.0)).collect();
         let places = b.constant(&places);
-        let places = b.generic(&registry, &TO_FRAMES, &[places]).unwrap()[0];
+        let places = b.generic(&registry, &TO_POSES, &[places]).unwrap()[0];
         let turned = [random.point(720.0), random.point(4.0)].map(|vector| b.constant(&[vector]));
         let sizes = [
             random.within(-2.0, 2.0),

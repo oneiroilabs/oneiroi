@@ -20,7 +20,7 @@ use oneiroi_nodes::{
     curve::{PatchKind, SweepSpan, TubePatch, nurbs::CurveSegment},
     instance::{Placement, Shape},
     nurbs_surface::NurbsPatch,
-    primitive::dim3::{Frame, Plane, Sphere, Torus},
+    primitive::dim3::{Plane, PrimitivePose, Sphere, Torus},
     surface::Surface,
 };
 use oneiroi_render::Renderer;
@@ -614,7 +614,7 @@ fn quads_look_like_the_shape_from_afar() {
     look_from_afar(&device, &queue, &registry, "leaf", &leaf());
     look_from_afar(&device, &queue, &registry, "bowl", &bowl());
     look_from_afar(&device, &queue, &registry, "rod", &rod());
-    let torus = Torus::at(Frame::IDENTITY, 1.0, 0.4);
+    let torus = Torus::at(PrimitivePose::IDENTITY, 1.0, 0.4);
     look_from_afar(&device, &queue, &registry, "torus", &[torus]);
 }
 
@@ -895,8 +895,8 @@ fn more_patches_than_can_be_looked_at_are_all_drawn() {
     let drawable = registry.drawable(&Plane::COPIES).unwrap();
     // Next to each other, and one of a negative size, which mirrors it.
     let planes = [
-        Plane::at(Frame::IDENTITY, Vec2::new(2.0, 1.5)),
-        Plane::at(Frame::IDENTITY, Vec2::new(-1.0, 0.5)),
+        Plane::at(PrimitivePose::IDENTITY, Vec2::new(2.0, 1.5)),
+        Plane::at(PrimitivePose::IDENTITY, Vec2::new(-1.0, 0.5)),
     ];
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&planes[..]);
     let detail = (drawable.detail)(&shape);

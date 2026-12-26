@@ -16,7 +16,7 @@ use oneiroi_nodes::{
     curve::TubePatch,
     instance::Placeable,
     nurbs_surface::NurbsPatch,
-    primitive::dim3::{Frame, Plane, Sphere, Torus},
+    primitive::dim3::{Plane, PrimitivePose, Sphere, Torus},
     surface::Surface,
 };
 use oneiroi_shaders::{
@@ -643,7 +643,7 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
         compare(&gpu, &tube.1, &tube.0, camera, &mut seen);
     }
     // Of a negative size, which mirrors it.
-    let mirrored = [Plane::at(Frame::IDENTITY, Vec2::new(-2.0, 1.5))];
+    let mirrored = [Plane::at(PrimitivePose::IDENTITY, Vec2::new(-2.0, 1.5))];
     let above = (Vec3::new(1.0, 3.0, 2.0), origin);
     assert_eq!(seen.mirrored, 0);
     compare(&gpu, &plane.1, &mirrored, above, &mut seen);

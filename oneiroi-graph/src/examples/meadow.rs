@@ -20,8 +20,8 @@ use super::{Arg, Operation, add, f32s, link, math, outputs, params, rgb, set_mat
 #[repr(u32)]
 #[derive(Clone, Copy)]
 enum Align {
-    /// As the frame is, `z` along the curve.
-    Frame = 0,
+    /// As the pose is, `z` along the curve.
+    Pose = 0,
     /// Upright, `x` along the curve as seen from above.
     Upright = 1,
     /// Not at all.
@@ -136,8 +136,8 @@ fn rod(
     )
 }
 
-/// Frames along `curve` at `t`, fractions of its length.
-fn frames_at(
+/// Poses along `curve` at `t`, fractions of its length.
+fn poses_at(
     graph: &mut Graph,
     position: [f32; 2],
     curve: (NodeId, &'static str),
@@ -186,9 +186,9 @@ fn vary(graph: &mut Graph, placed: NodeId, varied: Varied) {
     debug_assert!(done.iter().all(Result::is_ok), "{done:?}");
 }
 
-/// Frames which look out from the origin into `count` directions, evenly
+/// Poses which look out from the origin into `count` directions, evenly
 /// spread from the one along `z` down to `lowest`, `radius` from it: a line
-/// goes out and back into each, and a frame is where it nearly got there.
+/// goes out and back into each, and a pose is where it nearly got there.
 fn burr(graph: &mut Graph, position: [f32; 2], count: usize, lowest: f32, radius: f32) -> NodeId {
     const GOLDEN: f32 = 0.381_966;
     let mut points = vec![0.0; 3];
@@ -209,7 +209,7 @@ fn burr(graph: &mut Graph, position: [f32; 2], count: usize, lowest: f32, radius
     let t = (0..count)
         .map(|index| (2.0 * index as f32 + 0.98) / edges)
         .collect();
-    frames_at(graph, [position[0] + 250., position[1]], (star, "curve"), t)
+    poses_at(graph, [position[0] + 250., position[1]], (star, "curve"), t)
 }
 
 /// Colors from `a` to `b` by `factor`, for every pixel.
@@ -426,7 +426,7 @@ fn branch() -> Graph {
         0.065,
         &[0.0, 1.0, 0.5, 0.55, 1.0, 0.15],
     );
-    let joints = frames_at(
+    let joints = poses_at(
         g,
         [250., 400.],
         (limb, "segments"),
@@ -535,7 +535,7 @@ fn bark(graph: &mut Graph, position: [f32; 2], dark: Arg, light: Arg, stretch: [
     painted(graph, [x + 2350., y], color, f32s(&[0.85]), false)
 }
 
-/// Frames around the trunk of a tree for its limbs, `count` of them from
+/// Poses around the trunk of a tree for its limbs, `count` of them from
 /// `low` to `high`, a golden angle from one to the next. Upright on them,
 /// a limb grows away from the trunk.
 fn whorl(graph: &mut Graph, position: [f32; 2], count: usize, low: f32, high: f32) -> NodeId {
@@ -572,7 +572,7 @@ struct Tree {
 }
 
 /// The wood of `tree`, drawn with `bark`, and the parts of its branches:
-/// the graph `branch`, and frames for the limbs, each with their size.
+/// the graph `branch`, and poses for the limbs, each with their size.
 fn wood(graph: &mut Graph, tree: &Tree, bark: NodeId) -> (NodeId, [(NodeId, f32); 2], Vec<NodeId>) {
     let trunk = nurbs(graph, [0., 0.], &tree.trunk);
     let trunk = rod(
@@ -621,7 +621,7 @@ fn grow(
     align: Align,
     buds: &[f32],
 ) -> [NodeId; 2] {
-    let buds = frames_at(graph, [500., y], (branch, "twig"), buds.to_vec());
+    let buds = poses_at(graph, [500., y], (branch, "twig"), buds.to_vec());
     let twig = place(graph, [750., y], (buds, "frames"), shape, align, 1.0);
     let limb = place(
         graph,
@@ -698,7 +698,7 @@ fn cherry_tree() -> Graph {
         [250., 2800.],
         (around, "frames"),
         (blossom, "blossom"),
-        Align::Frame,
+        Align::Pose,
         1.0,
     );
     let [low, high] = grow(
@@ -707,7 +707,7 @@ fn cherry_tree() -> Graph {
         branch,
         whorls,
         (tuft, "instances"),
-        Align::Frame,
+        Align::Pose,
         &[0.02, 0.14, 0.28, 0.44, 0.62, 0.76, 0.88, 0.99],
     );
     tree_output(g, &parts, &[low, high]);
@@ -751,7 +751,7 @@ fn apple_tree() -> Graph {
         [250., 2800.],
         (around, "frames"),
         (leaf, "leaf"),
-        Align::Frame,
+        Align::Pose,
         1.0,
     );
     let [low, high] = grow(
@@ -760,7 +760,7 @@ fn apple_tree() -> Graph {
         branch,
         whorls,
         (tuft, "instances"),
-        Align::Frame,
+        Align::Pose,
         &[0.02, 0.13, 0.26, 0.42, 0.62, 0.76, 0.88, 0.99],
     );
 

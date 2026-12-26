@@ -32,7 +32,7 @@ Instance on Points has a **random scale**, a **random turn** and a **seed**:
   bounds the shape at its full scale still bounds every copy, so culling needs no
   change and stays as tight.
 - **Random turn is about what points up:** the `y` of upright and unturned copies,
-  and the `x`, which goes along the normal, of ones turned as their frame.
+  and the `x`, which goes along the normal, of ones turned as their pose.
 - **The random numbers come from the point.** For stored copies this is a hash of the
   seed and the index, for the others the hash of the cell the point is in. A copy
   keeps its size and turn when more points come or the camera moves.

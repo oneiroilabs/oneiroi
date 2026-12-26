@@ -436,7 +436,7 @@ impl Scene {
     fn reference(&self) -> Vec<Vec3> {
         distribute(&self.planes, &self.groups, &self.settings)
             .iter()
-            .map(|point| oneiroi_nodes::curve::nurbs::MovingFrame::from(point.frame).position)
+            .map(|point| point.pose.position)
             .collect()
     }
 }
@@ -512,7 +512,7 @@ fn a_view_makes_the_points_the_cpu_spreads() {
 }
 
 /// The copy on a point has a size and a turn of its own, the ones the hash
-/// of the point says, on the GPU as on the CPU. Put onto the frames of the
+/// of the point says, on the GPU as on the CPU. Put onto the poses of the
 /// ground, its `x` still goes up from there.
 #[test]
 fn copies_vary_by_the_hash_of_their_point() {
@@ -522,7 +522,7 @@ fn copies_vary_by_the_hash_of_their_point() {
         seed: 9,
     };
     let (planes, offsets) = Plane::examples().remove(0);
-    let align = Align::Frame;
+    let align = Align::Pose;
     let Some(scene) = scene_varied(planes, offsets, 300.0, align, varied) else {
         return;
     };
@@ -531,7 +531,7 @@ fn copies_vary_by_the_hash_of_their_point() {
     let reference = distribute(&scene.planes, &scene.groups, &scene.settings);
     let mut sizes = Vec::new();
     for point in &reference {
-        let straight = aligned(&point.frame, SCALE, align);
+        let straight = aligned(&point.pose, SCALE, align);
         let hash = pcg(point.id.hash(scene.settings.seed) ^ varied.seed);
         let expected = varied.of(straight, align, hash);
         let Some(row) = made.rows.iter().find(|row| {
@@ -542,7 +542,7 @@ fn copies_vary_by_the_hash_of_their_point() {
         assert!((row.transform.scale - expected.scale).abs() < SCALE * 1e-4);
         let (turned, wanted) = (row.transform.rotation(), expected.rotation());
         assert!(turned.dot(wanted).abs() > 0.9999, "{turned} {wanted}");
-        let normal = oneiroi_nodes::curve::nurbs::MovingFrame::from(point.frame).normal;
+        let normal = point.pose.normal;
         assert!((turned * Vec3::X).distance(normal) < 1e-3, "{normal}");
         sizes.push(row.transform.scale / SCALE);
     }

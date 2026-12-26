@@ -2,7 +2,7 @@
 // `aligned` of oneiroi-nodes. Needs `similarity.wgsl` and the words of
 // `Align`.
 fn aligned_rotation(normal: vec3<f32>, binormal: vec3<f32>, tangent: vec3<f32>, align: u32) -> vec4<f32> {
-    if (align == Align_Frame) {
+    if (align == Align_Pose) {
         return quat_from_basis(normal, binormal, tangent);
     }
     if (align == Align_Upright) {
