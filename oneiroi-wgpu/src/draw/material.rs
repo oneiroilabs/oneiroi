@@ -98,7 +98,7 @@ pub(super) struct MaterialShape {
 /// [`MATERIAL_BINDING`]: which page it is in, and the word it starts at. The
 /// entry of an image has where it is in the array of all images in its first
 /// word. Behind them is what each value has of its own, see
-/// [`OwnValuesTable`](super::copies::OwnValuesTable).
+/// [`OwnValuesTable`](super::references::OwnValuesTable).
 pub(super) type ValueRef = [u32; 4];
 
 /// Every page values of materials were read from, in the order they
@@ -673,7 +673,7 @@ impl DrawStage {
     }
 
     /// The bind group view `index` draws its material with, `entries` the
-    /// ones it has without, and the copies of its values.
+    /// ones it has without, and the references to its values.
     pub(super) fn material_draw(
         &mut self,
         preparing: &Preparing<'_>,

@@ -5,25 +5,25 @@ use std::sync::Arc;
 use oneiroi_core::{
     node::{Drawable, NodeRegistry},
     store::{ContentKey, Location, MOST_BOUND_WORDS, Store},
-    types::{CopyRow, CopyTotal, DataType},
+    types::{DataType, ReferenceRow, ReferenceTotal},
 };
 pub use oneiroi_shaders::items::{DrawItem, DrawItems, ItemMaterial, ShapeSummary, slices_of};
 use oneiroi_shaders::items::{JoinedShape, JoinedShapes, placed_alone};
 
 use crate::{
-    draw::{CopiedShape, Copies, DrawSource, Places, Scattered},
+    draw::{DrawSource, Places, Prototype, References, Scattered},
     executor::GpuExecutor,
     images::ImageId,
 };
 
-/// How many copies on points a view draws at most, a row for each group of
+/// How many references on points a view draws at most, a row for each group of
 /// their shape: 40 bytes each.
 const SCATTER_ROOM: u32 = 1 << 18;
 
 /// How many pixels apart points on a surface are where they fade out.
 const SCATTER_FADE: f32 = 6.0;
 
-/// Copies smaller than this many pixels across are too small to see.
+/// References smaller than this many pixels across are too small to see.
 const MIN_PIXELS: f32 = 1.0;
 
 /// What one view draws and where on the GPU that is, on its own: a renderer
@@ -37,15 +37,15 @@ pub struct Placed {
     /// Of the first slice.
     key: ContentKey,
     elements: (wgpu::Buffer, Location),
-    /// Of copies which are places of a block.
-    /// See [`Copies::places`] and [`Copies::outer`].
+    /// Of references which are places of a block.
+    /// See [`References::places`] and [`References::outer`].
     places: u32,
     outer: u32,
     shape: Option<PlacedShape>,
     source: Option<Drawable>,
 }
 
-/// The shape copies refer to, see [`CopiedShape`].
+/// The shape references stand for, see [`Prototype`].
 #[derive(Clone)]
 struct PlacedShape {
     elements: (wgpu::Buffer, Location),
@@ -54,8 +54,8 @@ struct PlacedShape {
 }
 
 impl PlacedShape {
-    fn copied(&self) -> CopiedShape<'_> {
-        CopiedShape {
+    fn prototype(&self) -> Prototype<'_> {
+        Prototype {
             elements: (&self.elements.0, self.elements.1),
             groups: (&self.groups.0, self.groups.1),
             spheres: &self.summary.spheres,
@@ -68,7 +68,7 @@ impl PlacedShape {
 
 impl Placed {
     /// All of `slices`, one after the other in the same page, see
-    /// [`slices_of`]. `summary` is the one of the shape they copy, if they
+    /// [`slices_of`]. `summary` is the one of the shape they refer to, if they
     /// do. `None` while any of it is missing. Call [`GpuExecutor::sync`]
     /// first.
     pub fn of(
@@ -87,7 +87,7 @@ impl Placed {
         let last = store.get(slices[slices.len() - 1].key)?;
         let (places, outer) = match first.total {
             Some(total) => {
-                let total = CopyTotal::of_words(store.read(total)?);
+                let total = ReferenceTotal::of_words(store.read(total)?);
                 (total.places, total.outer)
             }
             None => (0, 0),
@@ -131,14 +131,14 @@ impl Placed {
         })
     }
 
-    /// What each view draws of it: all of it, unless there are more copies than
-    /// [`Copies::MOST`].
+    /// What each view draws of it: all of it, unless there are more references than
+    /// [`References::MOST`].
     pub fn shards(self) -> impl Iterator<Item = Self> {
-        let words = Copies::MOST * CopyRow::INFO.words;
+        let words = References::MOST * ReferenceRow::INFO.words;
         let len = self.elements.1.len;
-        // Places of a block are few rows for many copies, and the ones which are seen
+        // Places of a block are few rows for many references, and the ones which are seen
         // are thinned out to fit.
-        let shards = match self.is_copies() && self.places == 0 {
+        let shards = match self.is_references() && self.places == 0 {
             true => len.div_ceil(words).max(1),
             false => 1,
         };
@@ -155,9 +155,9 @@ impl Placed {
         })
     }
 
-    /// Whether it is copies which every view draws the same of, unlike those on
+    /// Whether it is references which every view draws the same of, unlike those on
     /// points: a [`PlaceableValue`] can be made of it.
-    pub fn is_copies(&self) -> bool {
+    pub fn is_references(&self) -> bool {
         self.shape.is_some() && self.source.is_none()
     }
 
@@ -169,7 +169,7 @@ impl Placed {
             return DrawSource::Elements(page, *location);
         };
         let known_by = shape.summary.key;
-        let shape = shape.copied();
+        let shape = shape.prototype();
         match &self.source {
             Some(source) => DrawSource::Scattered(Scattered {
                 source,
@@ -179,7 +179,7 @@ impl Placed {
                 fade: SCATTER_FADE,
                 min_pixels: MIN_PIXELS,
             }),
-            None => DrawSource::Copies(Copies {
+            None => DrawSource::References(References {
                 rows: (page, *location),
                 places: self.places,
                 outer: self.outer,
@@ -197,9 +197,9 @@ impl Placed {
 pub struct PlaceableValue {
     /// How it is drawn there, see [`Drawable::placed`].
     pub drawable: Drawable,
-    /// Those of its shape if it is copies.
+    /// Those of its shape if it is references.
     elements: (wgpu::Buffer, Location),
-    /// Of the copies it is made of, if it is.
+    /// Of the references it is made of, if it is.
     rows: Option<(wgpu::Buffer, Location)>,
     summary: Arc<ShapeSummary>,
 }
@@ -208,19 +208,19 @@ pub struct PlaceableValue {
 /// host knows of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Likeness {
-    /// The name of the type they are drawn as, and whether they are copies.
+    /// The name of the type they are drawn as, and whether they are references.
     ty: &'static str,
-    copies: bool,
+    references: bool,
     /// The pages of the elements and the rows.
     pages: (u32, Option<u32>),
-    /// Every place has room for as many copies and patches as the largest value
+    /// Every place has room for as many references and patches as the largest value
     /// has, so large ones stay among themselves: the next power of two of both.
     room: (u32, u32),
 }
 
 impl PlaceableValue {
-    /// The value `item` shows. `summary` is the one of the shape it copies, if it
-    /// does. `None` for copies on points, which each view makes for itself, for copies
+    /// The value `item` shows. `summary` is the one of the shape it refers to, if it
+    /// does. `None` for references on points, which each view makes for itself, for references
     /// which are places of a block, which fill a view on their own, and while it is
     /// missing. Call [`GpuExecutor::sync`] first.
     pub fn of(
@@ -234,7 +234,7 @@ impl PlaceableValue {
             return None;
         }
         let total = item.total.and_then(|total| store.read(total));
-        if total.is_some_and(|total| CopyTotal::of_words(total).places > 0) {
+        if total.is_some_and(|total| ReferenceTotal::of_words(total).places > 0) {
             return None;
         }
         if let Some((elements, _)) = item.shape {
@@ -260,15 +260,15 @@ impl PlaceableValue {
         })
     }
 
-    /// Whether it is made of copies itself.
-    pub fn is_copies(&self) -> bool {
+    /// Whether it is made of references itself.
+    pub fn is_references(&self) -> bool {
         self.rows.is_some()
     }
 
     pub fn likeness(&self) -> Likeness {
         Likeness {
             ty: self.drawable.ty.name,
-            copies: self.is_copies(),
+            references: self.is_references(),
             pages: (
                 self.elements.1.page,
                 self.rows.as_ref().map(|(_, rows)| rows.page),
@@ -287,7 +287,7 @@ impl PlaceableValue {
 
     fn rows_each(&self) -> u32 {
         let rows = self.rows.as_ref();
-        rows.map_or(1, |(_, rows)| rows.len / CopyRow::INFO.words)
+        rows.map_or(1, |(_, rows)| rows.len / ReferenceRow::INFO.words)
     }
 }
 
@@ -332,8 +332,8 @@ impl JoinedValues {
             / words
     }
 
-    /// Whether they are made of copies themselves.
-    pub fn is_copies(&self) -> bool {
+    /// Whether they are made of references themselves.
+    pub fn is_references(&self) -> bool {
         self.rows.is_some()
     }
 
@@ -367,7 +367,7 @@ impl JoinedValues {
             elements_in_groups: self.elements_in_groups(),
             detail: self.shapes.detail,
             slots: self.shapes.slots,
-            // Copies are left out for their size on their own as well, values not.
+            // References are left out for their size on their own as well, values not.
             min_pixels: match self.rows {
                 Some(_) => MIN_PIXELS,
                 None => 0.0,

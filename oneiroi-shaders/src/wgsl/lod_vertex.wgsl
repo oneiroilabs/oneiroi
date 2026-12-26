@@ -4,19 +4,19 @@
 // buffer, which the draw of a bucket starts at where its corners are. What is one
 // corner for several triangles is worked out once for all of them.
 //
-// Behind those are the draws of the grids small copies are drawn with: all patches
+// Behind those are the draws of the grids small references are drawn with: all patches
 // of one with the same steps, and which patch it is follows from the instance. The
-// smallest copies may be a quad each instead.
+// smallest references may be a quad each instead.
 @vertex
 fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
     let bucket = corner >> (2u * LOD_CORNER_BITS);
     const MASK = (1u << LOD_CORNER_BITS) - 1u;
     var index = vec2<u32>(corner >> LOD_CORNER_BITS, corner) & vec2<u32>(MASK);
-    let whole = DRAWS_COPIES && bucket >= LOD_BUCKETS;
+    let whole = DRAWS_REFERENCES && bucket >= LOD_BUCKETS;
     var levels = vec2<u32>(0u);
     var steps = vec2<u32>(1u);
     var record = 0u;
-    // Only where a copy is a quad: everything after works out one point of its shape
+    // Only where a reference is a quad: everything after works out one point of its shape
     // like any other, so that both ways share the code and its registers.
     var quads = false;
     var quad: QuadCorner;

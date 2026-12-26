@@ -138,7 +138,7 @@ impl Lowerer<'_> {
             return self.apply(node, args);
         }
 
-        // Each input takes its type, but no variant takes them together, like copies
+        // Each input takes its type, but no variant takes them together, like references
         // put on points spread over a shape: one of them may still go
         // through a conversion.
         let types: Vec<TypeInfo> = args.iter().map(|arg| self.arg_type(*arg)).collect();

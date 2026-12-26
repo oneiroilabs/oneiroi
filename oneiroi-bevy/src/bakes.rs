@@ -53,7 +53,9 @@ pub fn build(app: &mut App) {
     };
     app.init_resource::<Bakes>().add_systems(
         ExtractSchedule,
-        update.after(render::extract).before(render::find_copies),
+        update
+            .after(render::extract)
+            .before(render::find_references),
     );
 }
 
@@ -320,7 +322,7 @@ impl Bakes {
         let one = |drawable: &Drawable, material| (*drawable, material, OwnValues::Same);
         let alone = drawn.views.iter().flat_map(|view| {
             let drawable = view.placed.drawable.drawn();
-            // Copies only have shaders for places, unless they are on points.
+            // References only have shaders for places, unless they are on points.
             let drawable = match drawn.likeness.is_some() && drawable.ty.prototype.is_some() {
                 true => drawable.placed(),
                 false => drawable,

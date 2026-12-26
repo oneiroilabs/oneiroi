@@ -14,7 +14,7 @@ use oneiroi::{
 
 use crate::render::Placement;
 
-/// How many pixels something may reach out of its box, since lines and tiny copies
+/// How many pixels something may reach out of its box, since lines and tiny references
 /// are drawn larger than they are.
 const MARGIN: f32 = 16.0;
 

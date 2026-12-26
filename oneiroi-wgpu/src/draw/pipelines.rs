@@ -21,10 +21,10 @@ use oneiroi_shaders::{
 
 use super::{
     DrawStage,
-    copies::copy_entries,
     cull::CullPipelines,
     lod::{LodPipelines, Prepass, lod_entries, prepass_views},
     prepare::Preparing,
+    references::reference_entries,
     scatter::ScatterPipelines,
 };
 use crate::{background::PipelineCache, images::materials_layout};
@@ -490,7 +490,7 @@ fn build(
         buffer(1, wgpu::BufferBindingType::Uniform),
     ];
     if drawable.ty.prototype.is_some() {
-        entries.extend(copy_entries(buffer));
+        entries.extend(reference_entries(buffer));
     }
     // What the prepass found, only read.
     if kind.lod().is_some() {
@@ -898,7 +898,7 @@ impl DrawStage {
         drawables: impl IntoIterator<Item = &'a Drawable>,
     ) {
         self.wait_for_pipelines();
-        // Copies on points are drawn as instances of their shape, which are
+        // References on points are drawn as instances of their shape, which are
         // among the drawables themselves.
         let mut keys: Vec<(&'static str, bool, Topology)> = Vec::new();
         for drawable in drawables {
@@ -911,11 +911,11 @@ impl DrawStage {
         keys.dedup();
         let surfaces = keys.iter().filter(|key| key.2 == Topology::Surface);
         let lod = |ty| {
-            let copies = self
+            let references = self
                 .drawables
                 .get(ty)
                 .is_some_and(|drawable| drawable.ty.prototype.is_some());
-            Kind::Lod(self.lod_method(copies))
+            Kind::Lod(self.lod_method(references))
         };
         let draw = |&(ty, placed, _): &(&'static str, bool, Topology), kind| {
             Job::Draw(DrawKey { ty, placed, kind })

@@ -48,7 +48,7 @@ pub enum LodMethod {
 ///    patch, at [`LOD_SPLIT_ARGS`](super::LOD_SPLIT_ARGS).
 /// 2. `cs_split`, indirect from there, one invocation per patch in
 ///    workgroups of 64: into how many pieces it is cut, a record for each.
-///    Those of copies known to be too small for more than one step get no
+///    Those of references known to be too small for more than one step get no
 ///    record, and go right into the sorted list.
 /// 3. `cs_split_done`, a single invocation per view: workgroups for the
 ///    records, at [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) for
@@ -75,7 +75,7 @@ pub enum LodMethod {
 /// - [`LodMethod::VertexPulling`]: entry points `vs_main` and `fs_main`.
 ///   Draw all buckets at [`LOD_DRAW_ARGS`](super::LOD_DRAW_ARGS) of the
 ///   state with one indexed multi draw of [`LOD_DRAWS`](super::LOD_DRAWS): one for
-///   each bucket, and one for each grid small copies are drawn with. Each
+///   each bucket, and one for each grid small references are drawn with. Each
 ///   is indexed with [`lod_indices`](super::lod_indices), of 16 bits, and
 ///   starts at its first corner in [`lod_corners`](super::lod_corners), the
 ///   vertex buffer at location 0 (a `u32` per corner, see
@@ -83,7 +83,7 @@ pub enum LodMethod {
 ///
 /// Group 0 of the draw: binding 0 is the page the patches live in
 /// (read-only `array<u32>`), binding 1 a uniform [`LodArgs`](super::LodArgs)
-/// (super::LodArgs), bindings 3 to 6 those of copies (see
+/// (super::LodArgs), bindings 3 to 6 those of references (see
 /// [`draw`](fn@super::draw)), binding 7 the records
 /// ([`LOD_RECORD_WORDS`](super::LOD_RECORD_WORDS) each), binding 8 the
 /// sorted list (a `u32` per piece, its record, or the patch itself with the
@@ -94,7 +94,7 @@ pub enum LodMethod {
 /// The prepass has the same bindings, but all except the page are binding
 /// arrays of storage buffers with an element for each view, the one of the
 /// workgroups at z of that index: the [`LodArgs`](super::LodArgs) and the
-/// arguments of copies too, as storage buffers. All views read the same
+/// arguments of references too, as storage buffers. All views read the same
 /// page. Binding 10 is the buffer they share.
 /// Clear [`LOD_CLEARED`](super::LOD_CLEARED) of the state before the
 /// prepass. The triangles of all pieces seen are added up at
@@ -178,7 +178,7 @@ const LOD_PREPASS: &str = include_str!("wgsl/lod_prepass.wgsl");
 
 const LOD_VERTEX: &str = include_str!("wgsl/lod_vertex.wgsl");
 
-/// A corner of the quad of a copy: where it is, and the point of the shape it takes
+/// A corner of the quad of a reference: where it is, and the point of the shape it takes
 /// everything else from.
 const QUAD_CORNER: &str = "
 struct QuadCorner {
@@ -190,10 +190,10 @@ struct QuadCorner {
 }
 ";
 
-/// Copies which are a single quad, for [`draws_quads`].
+/// References which are a single quad, for [`draws_quads`].
 const QUAD: &str = include_str!("wgsl/quad.wgsl");
 const NO_QUAD: &str = "
-fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
+fn quad_corner(reference: u32, corner: vec2<u32>) -> QuadCorner {
     return QuadCorner();
 }
 ";
@@ -201,7 +201,7 @@ fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
 /// Where a uniform of a [`ShapeQuad`] is bound, for what [`draws_quads`].
 pub const QUAD_BINDING: u32 = 10;
 
-/// Whether the shader which draws `drawable` can draw copies as a single quad each:
+/// Whether the shader which draws `drawable` can draw references as a single quad each:
 /// not the ones of many values, which would each need a [`ShapeQuad`].
 pub fn draws_quads(drawable: &Drawable, method: LodMethod) -> bool {
     method == LodMethod::VertexPulling && drawable.ty.prototype.is_some() && !drawable.placed
@@ -219,7 +219,7 @@ pub(super) const LOD_DRAW_BINDINGS: &str = "
 /// Makes what the prepass shares with the draw read the arguments and
 /// buffers of the view `lod_enter` chose, out of the binding arrays of all
 /// views, see [`LodShader`].
-fn every_view(prepass: &str, copies: bool) -> String {
+fn every_view(prepass: &str, references: bool) -> String {
     let mut out = prepass.to_owned();
     let mut replace = |from: &str, to: &str| {
         assert!(out.contains(from), "the prepass has no `{from}`");
@@ -230,11 +230,11 @@ fn every_view(prepass: &str, copies: bool) -> String {
         ("lod_order[", "view_order[lod_view].words["),
         ("lod_state[", "view_state[lod_view].words["),
     ];
-    if copies {
+    if references {
         buffers.extend([
-            ("copy_rows[", "view_rows[lod_view].words["),
-            ("copy_groups[", "view_groups[lod_view].words["),
-            ("visible_copies[", "view_visible[lod_view].words["),
+            ("reference_rows[", "view_rows[lod_view].words["),
+            ("reference_groups[", "view_groups[lod_view].words["),
+            ("visible_references[", "view_visible[lod_view].words["),
         ]);
     }
     for (from, to) in buffers {
@@ -253,18 +253,18 @@ fn every_view(prepass: &str, copies: bool) -> String {
         "@group(0) @binding(1) var<storage, read> view_args: binding_array<LodArgs>;
 var<private> args: LodArgs;",
     );
-    if copies {
+    if references {
         replace(
-            "@group(0) @binding(3) var<storage, read> copy_rows: array<u32>;
-@group(0) @binding(4) var<storage, read> copy_groups: array<u32>;
-@group(0) @binding(5) var<uniform> copy_args: CopyArgs;",
+            "@group(0) @binding(3) var<storage, read> reference_rows: array<u32>;
+@group(0) @binding(4) var<storage, read> reference_groups: array<u32>;
+@group(0) @binding(5) var<uniform> reference_args: ReferenceArgs;",
             "@group(0) @binding(3) var<storage, read> view_rows: binding_array<LodWords>;
 @group(0) @binding(4) var<storage, read> view_groups: binding_array<LodWords>;
-@group(0) @binding(5) var<storage, read> view_copy_args: binding_array<CopyArgs>;
-var<private> copy_args: CopyArgs;",
+@group(0) @binding(5) var<storage, read> view_reference_args: binding_array<ReferenceArgs>;
+var<private> reference_args: ReferenceArgs;",
         );
         replace(
-            "@group(0) @binding(6) var<storage, read> visible_copies: array<u32>;",
+            "@group(0) @binding(6) var<storage, read> visible_references: array<u32>;",
             "@group(0) @binding(6) var<storage, read> view_visible: binding_array<LodWords>;",
         );
     }
@@ -426,7 +426,7 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
         true => LOD_SPLIT,
         false => "// Patches of this type are never cut.",
     };
-    let copies = ty.prototype.is_some();
+    let references = ty.prototype.is_some();
     let _ = write!(
         out,
         "{}",
@@ -434,13 +434,13 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
     );
     let prepass_alone = prepass.replace("LOD_ENTER", "");
     validate_with(ty.name, &prepass_alone, naga::valid::Capabilities::empty())?;
-    let enter = match copies {
-        true => "args = view_args[view];\n    copy_args = view_copy_args[view];",
+    let enter = match references {
+        true => "args = view_args[view];\n    reference_args = view_reference_args[view];",
         false => "args = view_args[view];",
     };
     let prepass = format!(
         "enable wgpu_binding_array;\n\n{}",
-        every_view(&prepass.replace("LOD_ENTER", enter), copies)
+        every_view(&prepass.replace("LOD_ENTER", enter), references)
     );
     validate_with(ty.name, &prepass, bindless())?;
     Ok(LodShader {

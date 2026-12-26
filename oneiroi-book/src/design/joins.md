@@ -30,9 +30,9 @@ once for each, and where the results have the same type they are joined again.
 - **Not yet:** a value of several types can not go into a parameter of a graph,
   since a graph is lowered once, with one type for each parameter.
 
-## Copies in a join
+## References in a join
 
-Copies of shapes, like the blossoms of a tree, stay side by side: each input is
+References to shapes, like the blossoms of a tree, stay side by side: each input is
 a member of its own, also when they are of the same type. A node after the join
 is made once for each, just as if each had been linked on its own.
 - **A whole object is one output.** A tree of the meadow joins its trunk, limbs,
@@ -55,7 +55,7 @@ Shapes with different materials are joined all the same, see
 | Nodes for two, four or eight inputs | Artists would have to swap nodes when they run out, and see empty sockets until then |
 | Muting or hiding inputs | A join has no settings |
 | Replacing Line by Join and Polyline as it was | 35 to 70 µs slower per edit, which was too much. It was done once joins went out with the work around them and small work ran on the CPU. With all work on the GPU it is still 5 to 10% slower |
-| Merging the rows of copies into one list | The rows would have to point into a joined list of shapes, which is a copy of all of them to save a draw per part. Shapes with materials of their own need that draw anyway |
+| Merging the rows of references into one list | The rows would have to point into a joined list of shapes, which is a reference to all of them to save a draw per part. Shapes with materials of their own need that draw anyway |
 
 ## Next
 

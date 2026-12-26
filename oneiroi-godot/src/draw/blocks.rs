@@ -1,4 +1,4 @@
-//! Finding which copies of a block in many places are drawn, for the camera and for what
+//! Finding which references to a block in many places are drawn, for the camera and for what
 //! casts shadows: see Design > Drawing in the book. Each view puts the places together
 //! which it sees, and the other passes and Godot take those for ones of a value.
 
@@ -13,11 +13,11 @@ use godot::{
 };
 use oneiroi::{
     shaders::{
-        BLOCK_CLEARED, BlockArgs, BlockSections, CLUSTER_COPIES, CLUSTER_WORDS, MOST_SEEN,
+        BLOCK_CLEARED, BlockArgs, BlockSections, CLUSTER_REFERENCES, CLUSTER_WORDS, MOST_SEEN,
         NO_LINE_ROWS, NO_OUTER, PLACE_WORDS, PLACED_VALUE_WORDS, PLACES_ACROSS, WORKGROUPS_PER_ROW,
         block_clusters, block_list_words, cull_blocks_in_pieces,
     },
-    types::{CopyRow, CopyTotal, DataType},
+    types::{DataType, ReferenceRow, ReferenceTotal},
     wgsl::ShaderError,
 };
 
@@ -33,7 +33,7 @@ use crate::device::{
 /// How many times 64 units a view looks at of all places at most, as in oneiroi-wgpu.
 const MOST_OUTER_SEEN: u32 = 1 << 20;
 
-const ROW_WORDS: u32 = <CopyRow as DataType>::INFO.words;
+const ROW_WORDS: u32 = <ReferenceRow as DataType>::INFO.words;
 
 /// Where in the arena a block is, and its places.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,8 +47,8 @@ pub(super) struct Block {
 }
 
 impl Block {
-    /// Of `rows` rows at `start`. `None` if each is a copy of its own.
-    pub fn of(start: u32, rows: u32, total: CopyTotal) -> Option<Self> {
+    /// Of `rows` rows at `start`. `None` if each is a reference of its own.
+    pub fn of(start: u32, rows: u32, total: ReferenceTotal) -> Option<Self> {
         if total.places == 0 {
             return None;
         }
@@ -83,17 +83,17 @@ impl Block {
         [self.outer.1, self.places.1, self.rows.1]
     }
 
-    /// How much a view keeps room for which draws at most `most` of its copies.
+    /// How much a view keeps room for which draws at most `most` of its references.
     pub fn room(&self, most: u32) -> BlockRoom {
         let (_, rows) = self.rows;
         let sections = BlockSections::of(rows);
         let places = self.places.1.saturating_mul(self.outer.1.max(1));
-        let copies = BlockSections::room(places, rows, most);
+        let references = BlockSections::room(places, rows, most);
         let units = places.saturating_mul(sections.count);
-        let units = units.min(copies.saturating_mul(2)).min(MOST_SEEN);
+        let units = units.min(references.saturating_mul(2)).min(MOST_SEEN);
         let inner_clusters = self.inner_clusters();
         BlockRoom {
-            copies,
+            references,
             units,
             outer: self
                 .outer
@@ -101,9 +101,9 @@ impl Block {
                 .max(1)
                 .saturating_mul(inner_clusters)
                 .min(MOST_OUTER_SEEN),
-            // Each has a copy at least, and every copy of one of them a number.
-            opened: units.min(copies).min(u32::MAX / rows.max(1)),
-            clusters: rows.div_ceil(CLUSTER_COPIES) + sections.count + inner_clusters,
+            // Each has a reference at least, and every reference to one of them a number.
+            opened: units.min(references).min(u32::MAX / rows.max(1)),
+            clusters: rows.div_ceil(CLUSTER_REFERENCES) + sections.count + inner_clusters,
         }
     }
 
@@ -122,8 +122,8 @@ impl Block {
 /// How much a view has room for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BlockRoom {
-    /// How many copies are drawn at most.
-    pub copies: u32,
+    /// How many references are drawn at most.
+    pub references: u32,
     units: u32,
     outer: u32,
     opened: u32,
@@ -134,7 +134,7 @@ impl BlockRoom {
     /// Whether what needs `room` can use this one, and does not leave most of it empty.
     pub fn fits(&self, room: &Self) -> bool {
         let each = [
-            (self.copies, room.copies),
+            (self.references, room.references),
             (self.units, room.units),
             (self.outer, room.outer),
             (self.opened, room.opened),
@@ -148,7 +148,7 @@ impl BlockRoom {
     pub fn grown(&self) -> Self {
         let grown = |count: u32| count + count / 4;
         Self {
-            copies: self.copies.next_multiple_of(1 << 14),
+            references: self.references.next_multiple_of(1 << 14),
             units: grown(self.units),
             outer: grown(self.outer),
             opened: grown(self.opened),
@@ -157,7 +157,7 @@ impl BlockRoom {
     }
 }
 
-/// What finds the copies, in the order of [`BlockStep`].
+/// What finds the references, in the order of [`BlockStep`].
 pub(super) type Passes = [Pass; 8];
 
 /// The passes for what the camera sees, and then those for the shadows, which share those
@@ -168,10 +168,18 @@ pub(super) fn passes(rd: &mut Gd<RenderingDevice>) -> Result<[Passes; 2], Shader
         pipelines::entries_alone(rd, "block clusters", &block_clusters(true)?, entries)?;
     let mut make = |around| {
         let wgsl = cull_blocks_in_pieces(around)?;
-        let entries = ["cs_outer", "cs_open", "cs_fit", "cs_spread", "cs_copies"];
+        let entries = [
+            "cs_outer",
+            "cs_open",
+            "cs_fit",
+            "cs_spread",
+            "cs_references",
+        ];
         let cull = pipelines::entries_alone(rd, "blocks", &wgsl, entries)?;
-        let [outer, open, fit, spread, copies] = cull;
-        Ok([clusters, sections, inner, outer, open, fit, spread, copies])
+        let [outer, open, fit, spread, references] = cull;
+        Ok([
+            clusters, sections, inner, outer, open, fit, spread, references,
+        ])
     };
     Ok([make(false)?, make(true)?])
 }
@@ -205,14 +213,14 @@ pub(super) enum BlockStep {
     Open,
     Fit,
     Spread,
-    Copies,
+    References,
 }
 
 /// The passes which write how many workgroups another has, and which that is.
 const DISPATCHES: [(BlockStep, BlockStep); 3] = [
     (BlockStep::Outer, BlockStep::Open),
     (BlockStep::Fit, BlockStep::Spread),
-    (BlockStep::Spread, BlockStep::Copies),
+    (BlockStep::Spread, BlockStep::References),
 ];
 
 /// What the passes read and write besides what a surface has anyway.
@@ -255,7 +263,7 @@ impl Blocks {
         let image = words::texture(rd, DataFormat::R32G32B32A32_SFLOAT, rows, usage);
         let mut texture = Texture2Drd::new_gd();
         texture.set_texture_rd_rid(image);
-        let list = block_list_words(room.units, room.copies) + u64::from(room.outer);
+        let list = block_list_words(room.units, room.references) + u64::from(room.outer);
         Self {
             args: rd.uniform_buffer_create(size_of::<BlockArgs>() as u32),
             clusters: storage(rd, u64::from(room.clusters) * CLUSTER_WORDS),
@@ -320,9 +328,9 @@ impl Blocks {
             rows_offset,
             rows,
             places_offset: block.places.0,
-            room: room.copies,
+            room: room.references,
             units: room.units,
-            clusters: rows.div_ceil(CLUSTER_COPIES),
+            clusters: rows.div_ceil(CLUSTER_REFERENCES),
             outer_offset: match block.outer.1 {
                 0 => NO_OUTER,
                 _ => block.outer.0,
@@ -331,7 +339,7 @@ impl Blocks {
             inner: block.places.1,
             inner_units: block.inner_units(),
             inner_clusters: block.inner_clusters(),
-            outer_list: block_list_words(room.units, room.copies) as u32,
+            outer_list: block_list_words(room.units, room.references) as u32,
             outer_room: room.outer,
             opened: room.opened,
             opened_at: *values,
@@ -345,7 +353,7 @@ impl Blocks {
         }
     }
 
-    /// The buffers of `spheres` and `visible` copies are those of the surface.
+    /// The buffers of `spheres` and `visible` references are those of the surface.
     pub fn bind(
         &mut self,
         rd: &mut Gd<RenderingDevice>,
@@ -411,7 +419,7 @@ impl Blocks {
         let block = &self.shown.as_ref().expect("shown before").block;
         let (_, rows) = block.rows;
         let groups = match step {
-            BlockStep::Clusters => rows.div_ceil(CLUSTER_COPIES),
+            BlockStep::Clusters => rows.div_ceil(CLUSTER_REFERENCES),
             BlockStep::Sections => BlockSections::of(rows).count.div_ceil(64),
             BlockStep::InnerClusters => block.inner_clusters(),
             BlockStep::Outer => {
@@ -419,7 +427,7 @@ impl Blocks {
                 looked_at.div_ceil(64)
             }
             BlockStep::Fit => 1,
-            BlockStep::Open | BlockStep::Spread | BlockStep::Copies => 0,
+            BlockStep::Open | BlockStep::Spread | BlockStep::References => 0,
         };
         rd.compute_list_dispatch(
             list,

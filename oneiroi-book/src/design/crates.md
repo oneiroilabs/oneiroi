@@ -33,7 +33,7 @@ hosts:
   shader is made of is in `wgsl`: how a value is declared, read and written, and
   functions such as rotations and hashes.
 - `oneiroi-shaders` writes the shaders which draw, for every backend: detail,
-  culling, copies, scattering, and a material around them. It makes text and the
+  culling, references, scattering, and a material around them. It makes text and the
   structs which go with it, and checks it with naga. It has no graphics API.
 - `oneiroi-wgpu` runs nodes and draws what they make, with wgpu: pipelines,
   bindings, passes, images. It does not know what light is.
@@ -90,7 +90,7 @@ Polygon, Extrude and Bevel, colliders, and scripts on properties. It is in
 | All of the code in one crate | Crates are what Cargo builds side by side and again after an edit: an edit of a kernel would build the wgpu backend again too. The kernels are optimized in dev so that drags stay smooth, which Cargo sets per crate. And the compiler could no longer check that the core does not use wgpu |
 | Drawing as a whole in `oneiroi-render` | Bevy draws with the same detail, culling and pipelines. It would depend on our look to get them |
 | The shaders which draw in `oneiroi-core` | It was that way first, as all WGSL comes from there. No node, graph or CPU host needs them, and each change of how something is drawn would build every node again |
-| The shaders which draw in `oneiroi-wgpu` | It was that way second, next to the pipelines which bind them. Godot draws on its own `RenderingDevice`: it would have to build wgpu for them, or have a copy of the detail and scattering which nobody keeps the same. The price of taking them out: a change of their bindings or arguments is in two crates again |
+| The shaders which draw in `oneiroi-wgpu` | It was that way second, next to the pipelines which bind them. Godot draws on its own `RenderingDevice`: it would have to build wgpu for them, or have a reference to the detail and scattering which nobody keeps the same. The price of taking them out: a change of their bindings or arguments is in two crates again |
 | `oneiroi_wgpu::shader` as another name for `oneiroi_shaders` | Two names for one thing. Only our own crates used the old one |
 | All WGSL out of `oneiroi-core` | A material is written as WGSL while a graph is lowered, and Distribute Points evaluates surfaces in its kernel. Both run without wgpu as well |
 | The look inside of `oneiroi-wgpu` | It was that way first. Hosts built a sky, a tonemapper and its image of 440 KB which they never use, and nothing kept our light out of what they draw with |

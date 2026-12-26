@@ -87,7 +87,7 @@ By AMD's RDNA Performance Guide:
 A device may bind only four groups. A draw of ours has two, Bevy's camera has
 two (its lights and shadow maps, and its arrays of textures). So they fit
 exactly: ours stay 0 and 1, and Bevy's are bound as 2 and 3. A bind group does
-not know its number, so Bevy's own are bound as they are, without a copy.
+not know its number, so Bevy's own are bound as they are, without a reference.
 
 ### Images
 
@@ -103,7 +103,7 @@ compressed ones.
 Bevy makes no mips for a PNG or a JPEG, and without them an image sparkles from
 afar. We copy those once on the GPU with all their mips, and every camera reads
 the same copy. An image which has mips already, or is compressed, is read as it
-is. That is the better choice for a game, since the original of a copy stays in
+is. That is the better choice for a game, since the original of a reference stays in
 memory next to it.
 
 A sphere of ours and one of Bevy's in the same light are 0.1 to 0.2 of 255 apart
@@ -202,16 +202,16 @@ camera and shadow map:
 
 - **Who looks alike:** entities which show the same types of values, with materials
   which only differ in values, like a colour, or in the images they read. The shapes may differ as well, and so
-  may what they are copies of and how many there are, like the leaves of trees. Each
+  may what they are references to and how many there are, like the leaves of trees. Each
   likeness is found once when an entity changes, so that comparing two of them in a
   frame is comparing pointers. Entities also have to throw shadows alike and be on
   the same layers.
 - **A place for each entity:** 14 words, three rows of its transform, how much that
   stretches at most, and which value it shows. Each value has three words, where the
-  rows of its copies are, how many, and where its groups are. All of it is in one
+  rows of its references are, how many, and where its groups are. All of it is in one
   buffer which every camera and every shadow map reads, and it is only written again
   if something in it changed. Shapes and rows are read where the graph left them.
-- **Copies of copies:** a leaf is where its row puts it on the tree, and then where
+- **References to references:** a leaf is where its row puts it on the tree, and then where
   the place puts the tree. Which row and which place that is comes out of its number,
   which is `place * rows + row` with room for as many rows as the largest value has.
   Nothing is added up or searched, and nothing stores where a leaf is. Culling skips
@@ -229,46 +229,46 @@ camera and shadow map:
   are drawn in no fixed order. The outline of a stretched one can be cut otherwise,
   since on its own that is measured before it is stretched. A material reads
   the place of each entity, the rest position on its shape, and as its number the one
-  the graph gave a copy, or `0`: a random value never tells entities apart, or one
+  the graph gave a reference, or `0`: a random value never tells entities apart, or one
   would change its look when another like it appears.
-- **Which shaders there are:** entities which show copies are always drawn this way,
-  a single one too, so the shaders of plain copies are not compiled in advance. Only
-  copies on distributed points need them, and get them on another thread once there
+- **Which shaders there are:** entities which show references are always drawn this way,
+  a single one too, so the shaders of plain references are not compiled in advance. Only
+  references on distributed points need them, and get them on another thread once there
   are any. Entities which show such points are still drawn on their own.
 - **Room:** a view keeps as much for each entity as its largest value needs. Only
-  values with about as many copies and patches are together, both up to the next power
+  values with about as many references and patches are together, both up to the next power
   of two, so at most three quarters of it are empty. More than 2^18 patches make
   another view.
-- **While the shader for this compiles**, entities which are no copies are drawn on
-  their own, so none is missing or has another material. Copies are drawn in a view for
+- **While the shader for this compiles**, entities which are no references are drawn on
+  their own, so none is missing or has another material. References are drawn in a view for
   each value then, as long as they had their material before: another tree does not take
   it from the ones which are there.
 
-### Very many copies
+### Very many references
 
-From 65,536 copies on, a graph which copies copies keeps
+From 65,536 references on, a graph which puts references to references keeps
 [a block and its places](./drawing.md#places-of-a-block), as in the editor. An entity
 which shows such a value is drawn **on its own**, with the same culling and the same
 [room for what is seen](./drawing.md#fixed-room-for-what-is-seen).
 - **Sharing a view would save next to nothing.** One has room for 2^18 patches, so it had
-  at most four entities of that many copies before.
-- **What the editor draws faster is faster here as well:** clusters of 64 copies which are
+  at most four entities of that many references before.
+- **What the editor draws faster is faster here as well:** clusters of 64 references which are
   left out at once, and flat quads for what is smaller than 12 pixels. Both need a value of
   its own in each view, so entities which are drawn at once have neither.
   On an RX 7800 XT forests take 28 to 55% less time for all of our passes with shadows, and a
-  city of 9 million bricks 77% (`benchmarks/copies.md`).
+  city of 9 million bricks 77% (`benchmarks/references.md`).
 - **The quads of a shape are only worked out for places of a block.** That takes the CPU a
   while, and nothing else draws them here. Balls which are all turned the same way are up
   to 15 of 255 off as quads, since the same few of 16 points light all of them. A forest in
   the sun is within 3% of what its shapes give.
-- **The entity moves the camera, not the copies.** What is seen, how large it is and which
+- **The entity moves the camera, not the references.** What is seen, how large it is and which
   way a quad faces are found with the camera turned back into the space of the graph. So an
   entity can be turned, stretched and mirrored, and nothing is written when it moves. A
-  test compares each with a row for each copy, with shadows, near and far.
-- **All it shows is on its own,** also what is few copies or none. Entities with a forest
+  test compares each with a row for each reference, with shadows, near and far.
+- **All it shows is on its own,** also what is few references or none. Entities with a forest
   each are too few to share the trunk of it.
 - **Its shaders are compiled when the first one appears,** on another thread, like those of
-  copies on distributed points.
+  references on distributed points.
 
 **What no camera or light sees** is left out before any of its passes: an entity on its
 own by its [box](./boxes.md), and a draw group if none of its entities are in the picture.
@@ -281,7 +281,7 @@ own by its [box](./boxes.md), and a draw group if none of its entities are in th
   their bind groups again whenever the camera turns.
 - An entity has to have had all its shaders in a camera before it is left out there. Else
   it would be seen without its material when the camera turns to it.
-- 16 pixels around the picture count as in it: tiny copies are drawn larger than
+- 16 pixels around the picture count as in it: tiny references are drawn larger than
   they are, and lines have a width in pixels.
 
 By AMD's RDNA Performance Guide:
@@ -336,7 +336,7 @@ compiled on another thread, and only used once they are there.
 
 ## Never waiting
 
-Copies need the size of their shape, which only the GPU may know. It is a small
+References need the size of their shape, which only the GPU may know. It is a small
 readback: asked for, and picked up some frames later. The scene before is drawn
 until then. A scene which is waited for is finished before a newer one is begun,
 or something which changes every frame would never be seen.
@@ -359,7 +359,7 @@ drawn whole, and coarser up close.
 
 ## Limits
 
-- Copies on points throw no shadow. Their generator makes them for one camera, and
+- References on points throw no shadow. Their generator makes them for one camera, and
   leaves out what is small to it.
 - Shadow maps are drawn again in every frame, and cost most of it with hundreds of
   materials, see below.
@@ -375,8 +375,8 @@ drawn whole, and coarser up close.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
 - An entity whose material is built differently and not baked is a view of its own, for
-  each camera and shadow map it is in. So is one which shows copies on distributed points,
-  or [very many copies](#very-many-copies).
+  each camera and shadow map it is in. So is one which shows references on distributed points,
+  or [very many references](#very-many-references).
 - Entities which look alike share the room for cut patches, so many of them close to
   the camera may be coarser than its entities on their own.
 - On DX12 many views are far slower than on Vulkan, see below. That is left where many
@@ -436,7 +436,7 @@ of GPU to 0.63, as one view instead of 16. The main pass alone got slower, from 
 Few entities in other colours cost a little more on the GPU than on their own: two of
 them with one filling the picture take 0.07 ms more, with shadows. About half is the
 pixel shader, which waits for where the values of its shape are before it can read
-them, and most of the rest is culling the copies (captures: `benchmarks/entities.md`).
+them, and most of the rest is culling the references (captures: `benchmarks/entities.md`).
 
 On DX12 the 500 entities with shadows went from 57 ms of GPU time to 1.0. Half of the
 57 came from the checks of indirect draws Bevy leaves on there, which its own draws
@@ -469,19 +469,19 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Reading image files with the loader of the editor | It only knows files on disk, so nothing packed into a game, and each camera would hold every image again |
 | An asset type of our own for images | No second copy, but only PNG and JPEG, and nothing of what Bevy does for images |
 | A `StandardMaterial` for each of our materials | Its values are uniforms and images. Ours are worked out for each pixel by the graph |
-| Numbering the copies of a draw group for materials | Each entity would get a random value of its own, but another one whenever one before it appears or goes, and a single entity has none |
-| Stretched entities as rows of copies | A row has one scale, and shapes are worked out for that. Now they have a transform of their own, which comes after the one of the row |
+| Numbering the references to a draw group for materials | Each entity would get a random value of its own, but another one whenever one before it appears or goes, and a single entity has none |
+| Stretched entities as rows of references | A row has one scale, and shapes are worked out for that. Now they have a transform of their own, which comes after the one of the row |
 | A row for each leaf of each tree | 500 trees with 64 leaves are 32,000 rows of 40 bytes, written again whenever a tree moves. Both transforms are put together where a leaf is drawn instead |
-| Adding up how many copies come before each entity | No room is empty, but each copy has to search for its entity |
-| The transform of the entity in the shader of all copies | One shader less, but a meadow would pay for it in every vertex |
-| Only entities which show the very same as copies | Built first. Every tree with another seed was a view of its own again |
+| Adding up how many references come before each entity | No room is empty, but each reference has to search for its entity |
+| The transform of the entity in the shader of all references | One shader less, but a meadow would pay for it in every vertex |
+| Only entities which show the very same as references | Built first. Every tree with another seed was a view of its own again |
 | Buffers which many views share, each bound at its own offset | Fewer buffers for wgpu to keep track of, but as many bind groups, clears and draws. One view for all of them has none of that |
-| One shader which always reads values for each shape | Every pixel of all copies would pay for it, also in a meadow where all have the same |
+| One shader which always reads values for each shape | Every pixel of all references would pay for it, also in a meadow where all have the same |
 | Sharing a view only from a dozen entities on | By our estimate the GPU breaks even there: a view of its own costs it about 5 µs for each entity with shadows, sharing one 70 µs at most. But the CPU gains 20 µs with each entity, and the picture would switch shaders whenever one appears or goes |
 | Baking in every camera | Each would bake the same again and hold it, 21 MB for one of 1024² |
 | Baking right when a material appears, as the editor does | Something has to stand in until its shader is there. In the editor that is a grey material, in a game it would be seen |
 | A fourth shader, for other images with the same material values | It would save up to half of the 0.035 ms which 500 entities with other images cost more in the main pass, for one more shader to compile for each material. Not tried |
 | Baking everything which can be | A material of one image file would take three times the memory, and could be coarser |
-| One shader which culls copies in the editor and entities in Bevy | It took 30 registers instead of 20, and 2.5 µs more in the palace, where nothing has places. They are two now |
-| Entities as outer places of [places in places](./drawing.md#places-in-places) | Many equal forests would be one view. But places of a graph have one scale and entities three, each value would need a block of its own in the culling, and there are few entities with that many copies |
+| One shader which culls references in the editor and entities in Bevy | It took 30 registers instead of 20, and 2.5 µs more in the palace, where nothing has places. They are two now |
+| Entities as outer places of [places in places](./drawing.md#places-in-places) | Many equal forests would be one view. But places of a graph have one scale and entities three, each value would need a block of its own in the culling, and there are few entities with that many references |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |

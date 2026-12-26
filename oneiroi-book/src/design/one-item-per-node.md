@@ -2,7 +2,7 @@
 
 A node that makes a shape makes one: one circle, one rectangle, one curve,
 one surface. Many shapes come from three places that say so: **Instance on
-Points** puts copies of one shape onto points, running a graph **for each**
+Points** puts references to one shape onto points, running a graph **for each**
 element of a list makes a different shape per element, and [**Join**](./joins.md)
 puts shapes together. The batching
 the GPU needs stays in the engine: it is no longer something an artist has
@@ -85,7 +85,7 @@ The editor draws a socket by its items:
 
 4. **Many shapes are asked for.**
 
-   - Instance on Points copies one shape (or a list of them) onto each point.
+   - Instance on Points puts one shape (or a list of them) onto each point.
      Points are poses, and plain vectors become poses on their own (the new
      conversion **Points to Poses**), so a shape can go onto any vectors.
    - A graph used as a node can run for each element of an input. That makes
@@ -103,8 +103,8 @@ to read it:
 | Poses | vectors | where the poses are |
 | Vectors or poses | control points | control points of weight 1 |
 | Circle, rectangle | a curve | its outline |
-| Copies of a shape | a shape | the shapes, each in its place |
-| Copies of a circle | a curve | the curve of each circle, four segments in its place |
+| References to a shape | a shape | the shapes, each in its place |
+| References to a circle | a curve | the curve of each circle, four segments in its place |
 | A number | a whole number | the nearest one, never below 0 |
 | A whole number | a number | the same |
 | A surface | a NURBS surface | see [Surfaces](./surfaces.md) |
@@ -113,7 +113,7 @@ to read it:
   runs once for all links which need the same one. Those which only links use
   are not in the palette.
 - **A node with several inputs of any type** may take each of them and still not
-  all together, like Instance on Points with copies on the points of a surface.
+  all together, like Instance on Points with references on the points of a surface.
   Then one of the inputs is converted, the first for which that helps.
 - **A number measured from a shape is no count.** Whole numbers say how many
   there are of something, which the CPU has to know. A number which comes from
@@ -148,7 +148,7 @@ length of an input already says the same.
 | To Curve | `shape`: a shape or a list | as many curves |
 | Points to Frames | `points`: a list | a frame per point |
 | Mesh | `surface`: one or a list | one mesh |
-| Instance on Points | `points`: a list; `shape`: one or a list | the copies |
+| Instance on Points | `points`: a list; `shape`: one or a list | the references |
 | Numbers, Vectors, Math, Combine XYZ | lists | a list, one item for one item |
 
 ## The batches

@@ -59,7 +59,7 @@ made, and only compare within their own table.
 | [Surfaces](./surfaces.md) | Exact shapes, NURBS, poses along curves |
 | [Drawing](./drawing.md) | Detail, culling, mesh shaders, shadows |
 | [Placing and varying](./placing.md) | Points on simple shapes, random sizes and turns, math |
-| [Scatter](./scatter.md) | Copies made while drawing |
+| [Scatter](./scatter.md) | References made while drawing |
 | [Materials](./materials.md) | Values per pixel, shaders, textures, baking |
 | [Editor](./editor.md) | Panes, drags, files |
 | [Gizmos](./gizmos.md) | Handles in the viewport |

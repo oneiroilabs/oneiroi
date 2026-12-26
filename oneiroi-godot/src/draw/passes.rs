@@ -93,7 +93,7 @@ impl Steps {
     }
 }
 
-/// What finds the copies worth drawing, for all types: first of what the camera sees,
+/// What finds the references worth drawing, for all types: first of what the camera sees,
 /// then of the shadows.
 pub(super) fn culling(rd: &mut Gd<RenderingDevice>) -> Result<[Pass; 2], ShaderError> {
     let [camera] = pipelines::entries(rd, "cull", &cull(Culled::Placed)?, ["cs_cull"])?;

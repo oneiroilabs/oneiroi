@@ -9,20 +9,20 @@ use oneiroi_core::{
 
 use super::pieces::{PIECE_WIDTH, WORDS_AT};
 
-/// Writes what draws `drawable`, the copies of a line, and checks it: functions only, among
+/// Writes what draws `drawable`, the references to a line, and checks it: functions only, among
 /// them
 ///
 /// `line_vertex(value: LineValue, index: u32, u: f32) -> vec4<f32>`,
 ///
-/// where element `index` of all copies is at `u`, with `w = 0` if there is none: groups may
+/// where element `index` of all references is at `u`, with `w = 0` if there is none: groups may
 /// differ in how many they have. It works all of it out of the elements, which are in
 /// `words_image` like those of [pieces](super::draw_pieces), so nothing has to run before a
 /// draw. `LineValue` has these words:
 ///
-/// - the ones the elements, the rows of the copies and the offsets of the groups start at,
-///   [`NO_LINE_ROWS`] for what is no copies, or not in groups,
+/// - the ones the elements, the rows of the references and the offsets of the groups start at,
+///   [`NO_LINE_ROWS`] for what is no references, or not in groups,
 /// - how many elements the longest group has, and how many there are in all,
-/// - of copies which are [places of a block](oneiroi_core::types::CopyTotal::places) how many
+/// - of references which are [places of a block](oneiroi_core::types::ReferenceTotal::places) how many
 ///   rows the block has, which `rows` are those of then, and 0 of others,
 /// - the word its places start at and how many there are, and the one those start at which
 ///   all of them are in, [`NO_LINE_ROWS`] if they are in none.
@@ -32,7 +32,7 @@ pub fn draw_lines(drawable: &Drawable) -> Result<String, ShaderError> {
     let Some(shape) = shape.filter(|_| drawable.topology == Topology::Line) else {
         return Err(ShaderError::Invalid {
             node: ty.name,
-            message: "only lines and copies of them which are made already are drawn so".into(),
+            message: "only lines and references to them which are made already are drawn so".into(),
         });
     };
     let mut wgsl = String::new();
@@ -82,8 +82,8 @@ fn line_vertex(value: LineValue, index: u32, u: f32) -> vec4<f32> {{
             place = which / value.block;
             which = which % value.block;
         }}
-        let copy = line_row(value.rows + which * {row_words}u);
-        transform = copy.transform;
+        let reference = line_row(value.rows + which * {row_words}u);
+        transform = reference.transform;
         if (value.block != 0u) {{
             let inner = line_row(value.places + place % value.inner * {row_words}u);
             transform = similarity_then(inner.transform, transform);
@@ -94,8 +94,8 @@ fn line_vertex(value: LineValue, index: u32, u: f32) -> vec4<f32> {{
         }}
         at = index % value.slots;
         if (value.groups != NO_ROWS) {{
-            at += words_at(value.groups + copy.group);
-            end = min(end, words_at(value.groups + copy.group + 1u));
+            at += words_at(value.groups + reference.group);
+            end = min(end, words_at(value.groups + reference.group + 1u));
         }}
     }}
     if (at >= end) {{

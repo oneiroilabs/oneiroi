@@ -5,7 +5,7 @@ fn cs_sections(@builtin(global_invocation_id) id: vec3<u32>) {
     if (section >= args.sections.count) {
         return;
     }
-    let each = args.sections.rows / CLUSTER_COPIES;
+    let each = args.sections.rows / CLUSTER_REFERENCES;
     let first = section * each;
     let end = min(first + each, args.clusters);
     var low = vec3<f32>(3e38);

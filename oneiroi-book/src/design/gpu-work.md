@@ -16,7 +16,7 @@ kernel runs:
   per shape, also where a face has shrunk to a point.
 - **What the interface shows**, like triangle counts and timings, is copied in
   the encoder of the frame, mapped without waiting and picked up some frames
-  later. The shape of copies comes back that way too, and so does what is in no
+  later. The shape of references comes back that way too, and so does what is in no
   [box we know](./boxes.md), to put the camera in front of it. Until they do, the scene
   before is drawn as a whole. So does what was clicked at
   [in Godot](./godot.md#clicking-a-surface), only for that click.
@@ -82,7 +82,7 @@ barriers and timestamps. `GpuExecutor` does that with wgpu,
 - **Nothing waits for a compile.** The pipelines of all kernels and drawable
   types are known from the registry, and are compiled on background threads
   from the start. Until a kernel is ready, its node runs on the CPU. One exception is left: the
-  shaders which make scattered copies are compiled in the first frame which
+  shaders which make scattered references are compiled in the first frame which
   shows any.
 - **What is on screen goes first:** whatever is asked for moves to the front of
   the queue. Before, a tube showed up 21 s late on a laptop, behind types
@@ -120,7 +120,7 @@ barriers and timestamps. `GpuExecutor` does that with wgpu,
 | Idea | Why not |
 |---|---|
 | Spreading the levels of a graph over frames | The levels take microseconds. The waiting was the cost, and it is gone |
-| Letting nodes wait for a later level which runs the same kind anyway, where it makes no graph deeper | 0 to 13% fewer dispatches in the examples, and no clear gain in time on an RX 7800 XT: copies of a graph are in step already. In a simulation of 16 to 256 random graphs with 20 kinds of nodes it was 23 to 31%, so it is worth another look once scenes have that many different graphs. The [cost model](./cost.md) then sees larger batches, and moved some work to the GPU which was as fast on the CPU |
+| Letting nodes wait for a later level which runs the same kind anyway, where it makes no graph deeper | 0 to 13% fewer dispatches in the examples, and no clear gain in time on an RX 7800 XT: references to a graph are in step already. In a simulation of 16 to 256 random graphs with 20 kinds of nodes it was 23 to 31%, so it is worth another look once scenes have that many different graphs. The [cost model](./cost.md) then sees larger batches, and moved some work to the GPU which was as fast on the CPU |
 | Making every node wait as long as it can | More dispatches than before, 37 instead of 27 for an edit of the palace: what was in step at the start is not at the end |
 | Recording with `wgpu-hal`, to leave out barriers | It takes pipelines and bind groups of our own beside wgpu's. No gain was shown which is worth that |
 | Reading back in the middle of a flush to find a length | Line and Polyline did this once per node: 13 readbacks in one edit of the palace |

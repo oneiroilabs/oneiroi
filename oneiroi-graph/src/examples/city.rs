@@ -2,7 +2,7 @@
 //! wall, walls go around a house, houses into a district and districts into the
 //! city.
 //!
-//! Each is copies of the one before, so a million bricks are a few nodes and one
+//! Each is references to the one before, so a million bricks are a few nodes and one
 //! brick. With the counts it starts with, a wall has 1024 bricks and a district 1024
 //! walls: 32 by 32 districts are a billion bricks. Every count is a parameter of the
 //! city.
@@ -202,7 +202,7 @@ fn join(graph: &mut Graph, position: [f32; 2], parts: &[(NodeId, &'static str)])
     join
 }
 
-/// Stone, paint and slate: a color, how rough it is, and how far each copy strays from
+/// Stone, paint and slate: a color, how rough it is, and how far each reference strays from
 /// the color.
 fn plain(graph: &mut Graph, position: [f32; 2], color: Arg, roughness: f32, tint: Arg) -> NodeId {
     standard(
@@ -239,7 +239,7 @@ fn brick() -> Graph {
     );
     let drawn = set_material(g, [300., 0.], (shape, "surface"), clay);
     outputs(g, [600., 0.], &[("brick", drawn, "shape")]);
-    graph.about.doc = Some("A brick along `x`, each copy of a slightly other color.".into());
+    graph.about.doc = Some("A brick along `x`, each reference to a slightly other color.".into());
     graph
 }
 

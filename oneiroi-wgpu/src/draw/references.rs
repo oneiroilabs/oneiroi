@@ -1,13 +1,13 @@
-//! Copies: what is drawn of them, and what their shaders bind.
+//! References: what is drawn of them, and what their shaders bind.
 
 use oneiroi_core::{
     node::{PatchDetail, ShapeQuad},
     store::{Location, MOST_BOUND_WORDS},
-    types::{CopyRow, DataType},
+    types::{DataType, ReferenceRow},
 };
 use oneiroi_shaders::{
-    BlockSections, CLUSTER_COPIES, CopyArgs, Grids, MOST_SEEN, OwnValues, PLACE_WORDS,
-    PLACED_VALUE_WORDS, eye_of, share_of,
+    BlockSections, CLUSTER_REFERENCES, Grids, MOST_SEEN, OwnValues, PLACE_WORDS,
+    PLACED_VALUE_WORDS, ReferenceArgs, eye_of, share_of,
 };
 
 use crate::images::ImageId;
@@ -16,7 +16,7 @@ use super::{
     DrawStage,
     blocks::opened_places,
     bound::{bound, whole},
-    clusters::CopiesKey,
+    clusters::ReferencesKey,
     cull::Culling,
     material::ValueRef,
     prepare::Preparing,
@@ -24,47 +24,47 @@ use super::{
     uniforms::{BufferRange, UniformSlot},
 };
 
-/// Copies of a shape: a row for each, in the buffer of their page. At most
-/// [`Copies::MOST`], which any device can bind.
+/// References to a shape: a row for each, in the buffer of their page. At most
+/// [`References::MOST`], which any device can bind.
 #[derive(Debug, Clone, Copy)]
-pub struct Copies<'a> {
+pub struct References<'a> {
     pub rows: (&'a wgpu::Buffer, Location),
     /// How many of them are places of a block, which the rows behind them are, see
-    /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places). 0 if each is a
-    /// copy of its own.
+    /// [`ReferenceTotal::places`](oneiroi_core::types::ReferenceTotal::places). 0 if each is a
+    /// reference of its own.
     pub places: u32,
     /// How many rows in front of those are places of all of them, see
-    /// [`CopyTotal::outer`](oneiroi_core::types::CopyTotal::outer). 0 if there are none.
+    /// [`ReferenceTotal::outer`](oneiroi_core::types::ReferenceTotal::outer). 0 if there are none.
     pub outer: u32,
-    pub shape: CopiedShape<'a>,
-    /// Copies smaller than this many pixels across are left out.
+    pub shape: Prototype<'a>,
+    /// References smaller than this many pixels across are left out.
     pub min_pixels: f32,
     /// What they are known by, if it is the same exactly while the rows and the
-    /// shape are. Many copies are culled faster with it.
-    pub key: Option<CopiesKey>,
+    /// shape are. Many references are culled faster with it.
+    pub key: Option<ReferencesKey>,
 }
 
-impl Copies<'_> {
-    /// How many copies one view draws at most: more are drawn in several. Whole
-    /// [clusters](oneiroi_shaders::CLUSTER_COPIES), with room to align the binding.
+impl References<'_> {
+    /// How many references one view draws at most: more are drawn in several. Whole
+    /// [clusters](oneiroi_shaders::CLUSTER_REFERENCES), with room to align the binding.
     pub const MOST: u32 =
-        (MOST_BOUND_WORDS / CopyRow::INFO.words - 1) / CLUSTER_COPIES * CLUSTER_COPIES;
+        (MOST_BOUND_WORDS / ReferenceRow::INFO.words - 1) / CLUSTER_REFERENCES * CLUSTER_REFERENCES;
 }
 
 /// Many values, each in places of its own a host has for it, like the entities of
 /// a game. What is drawn is [`Drawable::placed`](oneiroi_core::node::Drawable::placed).
 ///
-/// Every value has the shape of the drawable, or copies of it which are in `rows`.
-/// Each place makes as many copies as its value has: which those are is worked out
+/// Every value has the shape of the drawable, or references to it which are in `rows`.
+/// Each place makes as many references as its value has: which those are is worked out
 /// where they are drawn, so a place takes no more than its [`Place`](oneiroi_shaders::Place), however many
-/// copies its value has.
+/// references its value has.
 #[derive(Debug, Clone, Copy)]
 pub struct Places<'a> {
     /// The page of the elements of all of them.
     pub elements: &'a wgpu::Buffer,
-    /// The page of the rows of those which are copies, if any are.
+    /// The page of the rows of those which are references, if any are.
     pub rows: Option<&'a wgpu::Buffer>,
-    /// How many copies the value with the most of them has.
+    /// How many references the value with the most of them has.
     pub rows_each: u32,
     /// What the next two are in.
     pub table: &'a wgpu::Buffer,
@@ -75,15 +75,15 @@ pub struct Places<'a> {
     pub values: Location,
     /// How many values there are.
     pub count: u32,
-    /// A sphere around each group, see [`CopiedShape::spheres`].
+    /// A sphere around each group, see [`Prototype::spheres`].
     pub spheres: &'a [[f32; 4]],
     /// How many elements all groups have together.
     pub elements_in_groups: u32,
-    /// See [`CopiedShape::detail`]: it holds for all of them.
+    /// See [`Prototype::detail`]: it holds for all of them.
     pub detail: Option<PatchDetail>,
     /// How many elements the longest of all groups has.
     pub slots: u32,
-    /// See [`Copies::min_pixels`].
+    /// See [`References::min_pixels`].
     pub min_pixels: f32,
     /// Where the values of the material are for each value, one after the
     /// other: the words they start at, in the pages the ones of its
@@ -139,35 +139,35 @@ impl OwnValuesTable<'_> {
 /// A shape which is drawn many times: its elements and the offsets of its
 /// groups, each in the buffer of its page, and what is known of it.
 #[derive(Debug, Clone, Copy)]
-pub struct CopiedShape<'a> {
+pub struct Prototype<'a> {
     pub elements: (&'a wgpu::Buffer, Location),
     pub groups: (&'a wgpu::Buffer, Location),
     /// A sphere around each group: center and radius, a negative radius
     /// for a group without anything in it.
     pub spheres: &'a [[f32; 4]],
     /// [`Drawable::detail`](oneiroi_core::node::Drawable::detail),
-    /// which lets small copies be drawn without looking at their patches
+    /// which lets small references be drawn without looking at their patches
     /// first. `None` looks at all of them.
     pub detail: Option<PatchDetail>,
     /// [`Drawable::quad`](oneiroi_core::node::Drawable::quad), which lets the
-    /// smallest copies be drawn as a single quad each. Only for a single group.
+    /// smallest references be drawn as a single quad each. Only for a single group.
     pub quad: Option<&'a ShapeQuad>,
     /// How many elements its longest group has.
     pub slots: u32,
 }
 
-/// How the copies of a view are read.
+/// How the references to a view are read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CopiesAre {
+pub(super) enum ReferencesAre {
     /// A row each.
     Rows,
-    /// Places of a block, see [`Copies::places`].
+    /// Places of a block, see [`References::places`].
     Blocks,
     /// Those of many values, see [`Places`].
     Placed,
 }
 
-/// Places which are in places themselves, see [`Copies::outer`].
+/// Places which are in places themselves, see [`References::outer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Outer {
     /// How many there are, and the word the first starts at.
@@ -177,18 +177,18 @@ pub(super) struct Outer {
     pub(super) inner: u32,
 }
 
-/// What a view draws copies of, whichever way it was asked to.
+/// What a view draws references of, whichever way it was asked to.
 #[derive(Clone)]
-pub(super) struct Copied<'a> {
-    pub(super) are: CopiesAre,
-    /// How many copies there can be.
+pub(super) struct Referenced<'a> {
+    pub(super) are: ReferencesAre,
+    /// How many references there can be.
     pub(super) count: u32,
     /// How many of them are drawn at most: the lists have as much room.
     pub(super) room: u32,
     pub(super) slots: u32,
     pub(super) min_pixels: f32,
-    /// Whether the number materials know a copy by is the
-    /// [`first`](CopyRow::first) of its row, instead of which row it is.
+    /// Whether the number materials know a reference by is the
+    /// [`first`](ReferenceRow::first) of its row, instead of which row it is.
     numbered: bool,
     pub(super) rows: (BufferRange, u32),
     /// The page of the groups, or of the places.
@@ -205,51 +205,51 @@ pub(super) struct Copied<'a> {
     pub(super) values_offset: u32,
     /// 0 if there are no places, neither of values nor of a block.
     pub(super) rows_each: u32,
-    /// See [`Copies::key`].
-    pub(super) key: Option<CopiesKey>,
+    /// See [`References::key`].
+    pub(super) key: Option<ReferencesKey>,
 }
 
-impl<'a> Copied<'a> {
-    /// How many copies there are at most in a single value.
+impl<'a> Referenced<'a> {
+    /// How many references there are at most in a single value.
     pub(super) fn together(&self) -> u32 {
         match self.are {
-            CopiesAre::Rows | CopiesAre::Blocks => self.count,
-            CopiesAre::Placed => self.rows_each,
+            ReferencesAre::Rows | ReferencesAre::Blocks => self.count,
+            ReferencesAre::Placed => self.rows_each,
         }
     }
 
     /// `words` are those of an element. The rows are `numbered` if the view made
     /// them: they are in another order every frame. `auto` if it picks its own detail.
-    pub(super) fn of(copies: &Copies<'a>, words: u32, numbered: bool, auto: bool) -> Self {
-        let shape = &copies.shape;
-        let row_words = CopyRow::INFO.words;
-        let rows = copies.rows.1.len / row_words;
-        let (page, start) = bound(copies.rows.0, copies.rows.1);
-        let rows = rows - copies.outer;
-        let outer = (copies.outer > 0).then_some(Outer {
-            count: copies.outer,
+    pub(super) fn of(references: &References<'a>, words: u32, numbered: bool, auto: bool) -> Self {
+        let shape = &references.shape;
+        let row_words = ReferenceRow::INFO.words;
+        let rows = references.rows.1.len / row_words;
+        let (page, start) = bound(references.rows.0, references.rows.1);
+        let rows = rows - references.outer;
+        let outer = (references.outer > 0).then_some(Outer {
+            count: references.outer,
             offset: start,
-            inner: copies.places,
+            inner: references.places,
         });
-        let start = start + copies.outer * row_words;
-        let (are, count, room, rows_offset, places_offset, rows_each) = match copies.places {
-            0 => (CopiesAre::Rows, rows, rows, start, 0, 0),
+        let start = start + references.outer * row_words;
+        let (are, count, room, rows_offset, places_offset, rows_each) = match references.places {
+            0 => (ReferencesAre::Rows, rows, rows, start, 0, 0),
             inner => {
-                let places = inner.saturating_mul(copies.outer.max(1));
+                let places = inner.saturating_mul(references.outer.max(1));
                 let block = rows - inner;
                 // Without a detail of their own, they are not thinned out either.
                 let most = match auto {
                     true => MOST_SEEN,
-                    false => Copies::MOST,
+                    false => References::MOST,
                 };
-                // Those a view puts together have a row there each, and every copy of one of
+                // Those a view puts together have a row there each, and every reference to one of
                 // them a number.
                 let most = match outer {
-                    Some(_) => most.min(Copies::MOST / 2).min(u32::MAX / block.max(1)),
+                    Some(_) => most.min(References::MOST / 2).min(u32::MAX / block.max(1)),
                     None => most,
                 };
                 (
-                    CopiesAre::Blocks,
+                    ReferencesAre::Blocks,
                     places.saturating_mul(block),
                     BlockSections::room(places, block, most),
                     start + inner * row_words,
@@ -263,7 +263,7 @@ impl<'a> Copied<'a> {
             count,
             room,
             slots: shape.slots,
-            min_pixels: copies.min_pixels,
+            min_pixels: references.min_pixels,
             numbered,
             rows: (page, rows_offset),
             groups: (shape.groups.0, shape.groups.1.offset),
@@ -277,7 +277,7 @@ impl<'a> Copied<'a> {
             outer,
             values_offset: 0,
             rows_each,
-            key: copies.key,
+            key: references.key,
         }
     }
 
@@ -285,7 +285,7 @@ impl<'a> Copied<'a> {
         let values_offset = places.values.offset;
         let count = places.places.len / PLACE_WORDS as u32 * places.rows_each;
         Self {
-            are: CopiesAre::Placed,
+            are: ReferencesAre::Placed,
             count,
             room: count,
             slots: places.slots,
@@ -311,22 +311,22 @@ impl<'a> Copied<'a> {
     }
 }
 
-/// What the shaders of a view read of its copies.
+/// What the shaders of a view read of its references.
 #[derive(Clone, PartialEq)]
-pub(super) struct CopyBindings {
+pub(super) struct ReferenceBindings {
     /// The pages of the rows and of the offsets of the groups.
     rows: BufferRange,
     groups: wgpu::Buffer,
-    /// The [`CopyArgs`].
+    /// The [`ReferenceArgs`].
     args: BufferRange,
-    /// Where the culling puts the copies which are seen.
+    /// Where the culling puts the references which are seen.
     visible: wgpu::Buffer,
     /// The [`ShapeQuad`], for a shader which [draws quads](oneiroi_shaders::draws_quads).
     pub(super) quad: wgpu::Buffer,
 }
 
-impl CopyBindings {
-    /// What is bound to the bindings of [`copy_entries`].
+impl ReferenceBindings {
+    /// What is bound to the bindings of [`reference_entries`].
     pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
         [
             self.rows.entry(3),
@@ -348,68 +348,68 @@ impl CopyBindings {
 }
 
 impl DrawStage {
-    /// Makes room to cull `copied`, and sets their arguments.
-    pub(super) fn bind_copies(
+    /// Makes room to cull `referenced`, and sets their arguments.
+    pub(super) fn bind_references(
         &mut self,
         preparing: &Preparing<'_>,
-        copied: &Copied<'_>,
+        referenced: &Referenced<'_>,
         grids: Option<&Grids>,
-    ) -> CopyBindings {
-        let single_step = copied.detail.and_then(|detail| detail.single_step());
+    ) -> ReferenceBindings {
+        let single_step = referenced.detail.and_then(|detail| detail.single_step());
         // The places of the view are first in the rows it makes, with a number of their
         // own, and then the block.
-        let opened = copied
+        let opened = referenced
             .outer
-            .map(|_| opened_places(copied) * CopyRow::INFO.words);
-        let args = CopyArgs {
+            .map(|_| opened_places(referenced) * ReferenceRow::INFO.words);
+        let args = ReferenceArgs {
             grids: grids.map_or([0; _], Grids::steps),
             grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
-            rows_offset: opened.unwrap_or(copied.rows.1),
-            rows: copied.room,
-            groups_offset: copied.groups.1,
-            groups: copied.group_count,
-            elements: copied.elements,
-            slots: copied.slots,
-            reach: reach(copied.spheres),
+            rows_offset: opened.unwrap_or(referenced.rows.1),
+            rows: referenced.room,
+            groups_offset: referenced.groups.1,
+            groups: referenced.group_count,
+            elements: referenced.elements,
+            slots: referenced.slots,
+            reach: reach(referenced.spheres),
             single_step_error: single_step.map_or(-1.0, |step| step.error),
             longest_line: single_step.map_or(0.0, |step| step.longest_line),
-            numbered: (copied.numbered || opened.is_some()) as u32,
-            places_offset: opened.map_or(copied.places_offset, |_| 0),
-            values_offset: copied.values_offset,
-            rows_each: copied.rows_each,
-            full: (copied.in_groups == copied.slots * copied.group_count.max(1)) as u32,
-            share: share_of(copied.rows_each),
+            numbered: (referenced.numbered || opened.is_some()) as u32,
+            places_offset: opened.map_or(referenced.places_offset, |_| 0),
+            values_offset: referenced.values_offset,
+            rows_each: referenced.rows_each,
+            full: (referenced.in_groups == referenced.slots * referenced.group_count.max(1)) as u32,
+            share: share_of(referenced.rows_each),
             quads: grids.is_some_and(|grids| grids.quads) as u32,
             settles: 0,
             _padding: [0; 2],
             eye: eye_of(preparing.view.view_projection),
-            middle: match (copied.quad, copied.spheres) {
+            middle: match (referenced.quad, referenced.spheres) {
                 (Some(quad), _) => quad.center,
                 (None, [sphere]) if sphere[3] >= 0.0 => *sphere,
                 _ => [0.0; 4],
             },
         };
-        let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
-        let rows = match copied.outer {
-            None => copied.rows.0.clone(),
-            Some(_) => self.fit_opened(preparing, copied),
+        let args = self.set_args(preparing.index, UniformSlot::References, &args);
+        let rows = match referenced.outer {
+            None => referenced.rows.0.clone(),
+            Some(_) => self.fit_opened(preparing, referenced),
         };
         let culling = self.views[preparing.index]
             .culling
             .get_or_insert_with(|| Culling::new(preparing.device));
         culling.fit(
             preparing.device,
-            copied.room,
+            referenced.room,
             grids.is_some(),
-            copied.spheres.len(),
+            referenced.spheres.len(),
         );
-        culling.upload(preparing.queue, copied.spheres);
-        if let Some(quad) = copied.quad {
+        culling.upload(preparing.queue, referenced.spheres);
+        if let Some(quad) = referenced.quad {
             culling.upload_quad(preparing.queue, quad);
         }
-        CopyBindings {
+        ReferenceBindings {
             rows,
-            groups: copied.groups.0.clone(),
+            groups: referenced.groups.0.clone(),
             args,
             visible: culling.visible.clone(),
             quad: culling.quad.clone(),
@@ -417,9 +417,9 @@ impl DrawStage {
     }
 }
 
-/// The bindings a shader of copies has besides the others, see
+/// The bindings a shader of references has besides the others, see
 /// [`draw`](fn@oneiroi_shaders::draw).
-pub(super) fn copy_entries(
+pub(super) fn reference_entries(
     buffer: impl Fn(u32, wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry,
 ) -> [wgpu::BindGroupLayoutEntry; 4] {
     [

@@ -4,7 +4,7 @@
 
 - **Compare in turns:** builds are run alternately, and medians are compared. A
   cloud machine varies by 20 to 40% from run to run.
-- **`oneiroi-bench`** measures graphs, `scatter_bench` drawing copies, and
+- **`oneiroi-bench`** measures graphs, `scatter_bench` drawing references, and
   `ONEIROI_PROFILE=script` the editor.
 - **`oneiroi-rgp`** reads captures of the Radeon GPU Profiler as text, and
   **`oneiroi-perf`** takes them, lists problems by the time at stake, and compares
@@ -17,7 +17,7 @@
 - **Every branch which touches performance is checked** with `oneiroi-perf
   check`, on a real card. It builds the branch and the commit it left main at,
   and times both over ten cases: the meadow, a forest, the palace and a city as the
-  editor draws them, a million copies from close by and from above, and tubes drawn and
+  editor draws them, a million references from close by and from above, and tubes drawn and
   swept.
   - Main is built again each time, as a new driver or a busy PC would look like
     a slower branch next to old numbers. That costs a second build.
@@ -58,7 +58,7 @@
 - **Whoever measures has the PC alone,** with `oneiroi-perf alone`. Two series
   which only looked for each other's program overlapped, and the times of both
   were lost.
-- **A sum of passes is not a frame.** 24 ms of copies between the passes stayed
+- **A sum of passes is not a frame.** 24 ms of references between the passes stayed
   hidden that way for a while.
 
 ## Testing

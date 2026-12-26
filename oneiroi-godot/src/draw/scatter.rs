@@ -1,4 +1,4 @@
-//! Making the copies of a shape on points spread over a surface, for the camera and for
+//! Making the references to a shape on points spread over a surface, for the camera and for
 //! what casts shadows, where they are drawn.
 
 use godot::{
@@ -11,7 +11,7 @@ use oneiroi::{
         PIECE_WIDTH, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
         SCATTER_TILES_ARGS, ScatterArgs, WORKGROUPS_PER_ROW, scatter_pieces,
     },
-    types::{CopyRow, DataType},
+    types::{DataType, ReferenceRow},
     wgsl::ShaderError,
 };
 
@@ -24,7 +24,7 @@ use crate::device::{
     uniform,
 };
 
-/// How many copies are made at most, for the camera and for the shadows. Those which are
+/// How many references are made at most, for the camera and for the shadows. Those which are
 /// too many are left out far away first. Each takes about 200 bytes in all.
 pub(super) const ROOMS: [u32; 2] = [1 << 17, 1 << 16];
 
@@ -32,13 +32,13 @@ pub(super) const ROOMS: [u32; 2] = [1 << 17, 1 << 16];
 /// hosts.
 pub(super) const FADE: f32 = 6.0;
 
-/// How many frames it takes the device to find how many copies there is room for, after
+/// How many frames it takes the device to find how many references there is room for, after
 /// something changed.
 pub(super) const SETTLING: u32 = 24;
 
-const ROW_WORDS: u32 = <CopyRow as DataType>::INFO.words;
+const ROW_WORDS: u32 = <ReferenceRow as DataType>::INFO.words;
 
-/// What makes the copies, in the order it runs, see [`scatter_pieces`].
+/// What makes the references, in the order it runs, see [`scatter_pieces`].
 pub(super) type Passes = [Pass; 6];
 
 /// For what the camera sees and for the shadows, of points spread over `source`.
@@ -61,7 +61,7 @@ pub(super) fn passes(
     Ok([make(false)?, make(true)?])
 }
 
-/// How many rows there is room for within `room` rows: a whole number of copies of `groups`
+/// How many rows there is room for within `room` rows: a whole number of references to `groups`
 /// rows each, whose `slots` patches can all be drawn as one of `most` pieces.
 pub(super) fn rows(room: u32, groups: u32, slots: u32, most: u32) -> u32 {
     let groups = groups.max(1);

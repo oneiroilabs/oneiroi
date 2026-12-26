@@ -14,7 +14,7 @@ use oneiroi_core::{
     material::{Faces, Lighting, MaterialSettings, ShaderOp},
     node::{Drawable, NodeRegistry, PatchDetail, SingleStep},
     store::Location,
-    types::{CopyRow, CopyTable, CopyTotal, DataType, Similarity},
+    types::{DataType, ReferenceRow, ReferenceTable, ReferenceTotal, Similarity},
 };
 use oneiroi_nodes::{
     curve::{PatchKind, SweepSpan, TubePatch, nurbs::CurveSegment},
@@ -25,7 +25,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_render::Renderer;
 use oneiroi_shaders::{LodColors, PLACE_WORDS, Place, PlacedValue};
-use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, Places, ViewMaterial};
+use oneiroi_wgpu::{AutoDetail, DrawSource, DrawView, Places, Prototype, References, ViewMaterial};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -55,7 +55,7 @@ fn material(input: MaterialInput) -> MaterialSurface {
 }
 ";
 
-/// The first copy is blue, and all others are red.
+/// The first reference is blue, and all others are red.
 const FIRST_IS_BLUE: &str = "
 fn material(input: MaterialInput) -> MaterialSurface {
     let color = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), input.instance != 0u);
@@ -93,14 +93,14 @@ struct Scene<'a> {
     places: Option<wgpu::Buffer>,
     /// See [`AutoDetail::error`].
     error: f32,
-    /// See [`Copies::key`]: with it, clusters of the copies are looked at first.
+    /// See [`References::key`]: with it, clusters of the references are looked at first.
     known: bool,
-    /// See [`Copies::places`].
+    /// See [`References::places`].
     in_places: u32,
-    /// See [`Copies::outer`].
+    /// See [`References::outer`].
     in_outer: u32,
     material: String,
-    /// Whether the smallest copies are a single quad each.
+    /// Whether the smallest references are a single quad each.
     quads: bool,
     /// How many times as many pixels the picture has each way.
     finer: u32,
@@ -113,7 +113,7 @@ impl<'a> Scene<'a> {
         device: &'a wgpu::Device,
         queue: &'a wgpu::Queue,
         drawable: &'a Drawable,
-        rows: &[CopyRow],
+        rows: &[ReferenceRow],
         shape: Vec<u32>,
     ) -> Self {
         let rows: Vec<u32> = bytemuck::pod_collect_to_vec(rows);
@@ -146,7 +146,7 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// Draws the shape once at each of `worlds` instead of its copies.
+    /// Draws the shape once at each of `worlds` instead of its references.
     fn place(&mut self, worlds: &[Affine3A]) {
         let places: Vec<Place> = worlds
             .iter()
@@ -263,7 +263,7 @@ impl<'a> Scene<'a> {
             None,
         );
         let quad = (self.drawable.quad)(&self.shape).filter(|_| self.quads);
-        let shape = CopiedShape {
+        let shape = Prototype {
             elements: (&self.shape_page, location(self.shape.len() as u32)),
             groups: (&groups_page, location(self.offsets.len() as u32)),
             spheres: &spheres,
@@ -274,21 +274,21 @@ impl<'a> Scene<'a> {
         let (drawable, source) = match &self.places {
             None => {
                 let rows = (&self.rows, location(self.rows_len));
-                let copies = Copies {
+                let references = References {
                     places: self.in_places,
                     outer: self.in_outer,
                     rows,
                     shape,
                     min_pixels: 0.0,
                     key: self.known.then(|| {
-                        let key = |words: &[u32]| ContentKey::of_data(&CopyRow::INFO, words);
+                        let key = |words: &[u32]| ContentKey::of_data(&ReferenceRow::INFO, words);
                         (
                             key(&[self.rows_len]),
                             (key(&self.shape), key(&self.offsets)),
                         )
                     }),
                 };
-                (*self.drawable, DrawSource::Copies(copies))
+                (*self.drawable, DrawSource::References(references))
             }
             Some(table) => {
                 let places = Places {
@@ -380,7 +380,7 @@ fn growth(world: &Affine3A) -> f32 {
 }
 
 /// Sheets of all sizes all over a box, turned every way, the same each time.
-fn sheets() -> Vec<CopyRow> {
+fn sheets() -> Vec<ReferenceRow> {
     let mut state = 1u32;
     let mut random = || {
         state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
@@ -390,7 +390,7 @@ fn sheets() -> Vec<CopyRow> {
         .map(|_| {
             let mut place = || Vec3::new(random(), random(), random()) * 2.0 - 1.0;
             let (offset, turn) = (place(), place());
-            let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+            let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
             row.transform = Similarity {
                 rotation: Quat::from_scaled_axis(turn * 3.0).into(),
                 offset: offset * Vec3::new(6.0, 4.0, 6.0),
@@ -453,7 +453,7 @@ fn flat_patches_take_no_steps_for_what_nobody_sees() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let drawable = registry.drawable(&NurbsPatch::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&fans());
     let detail = (drawable.detail)(&shape);
     assert!(detail.unwrap().laid_twist > 0.1, "{detail:?}");
@@ -510,7 +510,7 @@ fn small_instances_are_as_close_to_the_shape_as_if_looked_at() {
     compare::<TubePatch>(&device, &queue, &registry, &rod());
 }
 
-/// Draws copies of `patches` from several views with and without knowing how
+/// Draws references to `patches` from several views with and without knowing how
 /// fine all of its patches have to be, and holds both against a picture which is
 /// far finer than either.
 fn compare<S: Shape>(
@@ -519,7 +519,7 @@ fn compare<S: Shape>(
     registry: &NodeRegistry,
     patches: &[S],
 ) {
-    let drawable = registry.drawable(&S::COPIES).unwrap();
+    let drawable = registry.drawable(&S::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(patches);
     let detail = (drawable.detail)(&shape);
     assert!(detail.is_some());
@@ -602,7 +602,7 @@ fn bowl() -> [NurbsPatch; 4] {
     })
 }
 
-/// Together, copies which are a quad each cover as much as the shape and have its
+/// Together, references which are a quad each cover as much as the shape and have its
 /// colours, against a picture with 16 times as many pixels.
 #[test]
 fn quads_look_like_the_shape_from_afar() {
@@ -625,7 +625,7 @@ fn look_from_afar<S: Shape>(
     name: &str,
     shape: &[S],
 ) {
-    let drawable = registry.drawable(&S::COPIES).unwrap();
+    let drawable = registry.drawable(&S::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(shape);
     let detail = (drawable.detail)(&shape);
     let (_, radius) = (drawable.bounds)(&shape).unwrap();
@@ -641,7 +641,7 @@ fn look_from_afar<S: Shape>(
         let turn = Vec3::from_slice(&transform.rotation[..3]) * 0.4;
         transform.rotation = Quat::from_scaled_axis(turn).into();
     }
-    // Few copies are never quads: many more are behind the camera.
+    // Few references are never quads: many more are behind the camera.
     let mut behind = rows[0];
     behind.transform.offset = Vec3::Z * 1e4;
     rows.resize(count + (1 << 13), behind);
@@ -681,7 +681,7 @@ fn look_from_afar<S: Shape>(
     }
 }
 
-/// Copies set into something, like bricks into mortar: a quad through the middle of each
+/// References set into something, like bricks into mortar: a quad through the middle of each
 /// would be half behind it from the side.
 #[test]
 fn quads_are_not_behind_what_their_shape_is_set_into() {
@@ -690,14 +690,14 @@ fn quads_are_not_behind_what_their_shape_is_set_into() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     let shape = [Plane::new(1.0, 0.4)];
     let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&shape);
     // Tiles which face `z` in front of one which is a wall, a tenth of their width off it.
     let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let tile = |offset: Vec3, scale: f32| {
-        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
         row.transform = Similarity::new(upright, scale, offset);
         row
     };
@@ -738,22 +738,22 @@ fn quads_of_flat_shapes_are_hidden_by_what_is_in_front_of_them() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     let shape = [Plane::new(1.0, 1.0)];
     let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&shape);
-    let copy = |rotation: Quat, scale: f32, offset: Vec3| {
-        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+    let reference = |rotation: Quat, scale: f32, offset: Vec3| {
+        let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
         row.transform = Similarity::new(rotation, scale, offset);
         row
     };
     // Level ones from right behind the wall, or behind where it would be.
     let draw = |wall: f32| {
         let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-        let mut rows = vec![copy(upright, wall, Vec3::ZERO)];
+        let mut rows = vec![reference(upright, wall, Vec3::ZERO)];
         rows.extend((0..100 * 100).map(|index| {
             let at = Vec2::new((index % 100) as f32, (index / 100) as f32) - 49.5;
-            copy(
+            reference(
                 Quat::IDENTITY,
                 1.0,
                 Vec3::new(at.x * 1.2, at.y * 0.5, -0.52),
@@ -782,13 +782,13 @@ fn quads_of_flat_shapes_are_hidden_by_what_is_in_front_of_them() {
 /// Bricks a little behind a pane of glass: the ones which are enlarged once came out in
 /// front of it, by as much as they are thick, and covered the windows of far houses.
 #[test]
-fn enlarged_copies_do_not_come_through_what_is_in_front_of_them() {
+fn enlarged_references_do_not_come_through_what_is_in_front_of_them() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let drawable = registry.drawable(&NurbsPatch::REFERENCES).unwrap();
     let half = Vec3::new(1.0, 0.3, 0.45);
     let shape: Vec<NurbsPatch> = [Vec3::X, Vec3::Y, Vec3::Z]
         .into_iter()
@@ -805,17 +805,17 @@ fn enlarged_copies_do_not_come_through_what_is_in_front_of_them() {
         })
         .collect();
     let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
-    let copy = |scale: f32, offset: Vec3| {
-        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+    let reference = |scale: f32, offset: Vec3| {
+        let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
         row.transform = Similarity::new(Quat::IDENTITY, scale, offset);
         row
     };
     let draw = |pane: f32| {
         // The front of the pane is a tenth in front of those of the others.
-        let mut rows = vec![copy(pane, Vec3::Z * (0.1 - half.z * pane))];
+        let mut rows = vec![reference(pane, Vec3::Z * (0.1 - half.z * pane))];
         rows.extend((0..200 * 200).map(|index| {
             let at = Vec2::new((index % 200) as f32, (index / 200) as f32) - 99.5;
-            copy(1.0, Vec3::new(at.x * 2.1, at.y * 0.7, -half.z))
+            reference(1.0, Vec3::new(at.x * 2.1, at.y * 0.7, -half.z))
         }));
         let shape = bytemuck::pod_collect_to_vec(&shape);
         let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
@@ -836,26 +836,26 @@ fn enlarged_copies_do_not_come_through_what_is_in_front_of_them() {
     assert!(hidden < 0.5 * open, "{hidden} of {open}");
 }
 
-/// A copy which is enlarged to stand for others stays where it is, however far its
+/// A reference which is enlarged to stand for others stays where it is, however far its
 /// shape is from its origin. Chimneys once rose above their houses.
 #[test]
-fn enlarged_copies_stay_where_they_are() {
+fn enlarged_references_stay_where_they_are() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let drawable = registry.drawable(&NurbsPatch::REFERENCES).unwrap();
     let away = Vec3::new(3.0, 12.0, -5.0);
     // The same squares in the same places, around their origin and far from it.
     let draw = |middle: Vec3, quads: bool, distance: f32| {
         let shape = fans_around(middle);
         let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
-        let rows: Vec<CopyRow> = (0..120 * 120)
+        let rows: Vec<ReferenceRow> = (0..120 * 120)
             .map(|index| {
                 let at = Vec2::new((index % 120) as f32, (index / 120) as f32) - 59.5;
                 let rotation = Quat::from_rotation_z(index as f32);
-                let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+                let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
                 let offset = (at * 5.0).extend(0.0) - rotation * middle;
                 row.transform = Similarity::new(rotation, 1.0, offset);
                 row
@@ -892,7 +892,7 @@ fn more_patches_than_can_be_looked_at_are_all_drawn() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     // Next to each other, and one of a negative size, which mirrors it.
     let planes = [
         Plane::at(PrimitivePose::IDENTITY, Vec2::new(2.0, 1.5)),
@@ -930,7 +930,7 @@ fn more_patches_than_can_be_looked_at_are_all_drawn() {
     }
 }
 
-/// Every copy is drawn with places for as many patches as the longest group has.
+/// Every reference is drawn with places for as many patches as the longest group has.
 /// The ones a shorter group leaves empty show nothing, and not what is behind it.
 #[test]
 fn groups_of_different_lengths_show_only_their_own_patches() {
@@ -939,7 +939,7 @@ fn groups_of_different_lengths_show_only_their_own_patches() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     // The one behind the second group is far larger than those in front of it.
     let planes = [0.5, 0.7, 1.0, 9.0, 9.0].map(|size| Plane::new(size, size));
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&planes[..]);
@@ -969,7 +969,7 @@ fn small_mirrored_values_show_their_front() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 1.5)]);
     let detail = (drawable.detail)(&shape);
     let rows = sheets();
@@ -996,18 +996,18 @@ fn small_mirrored_values_show_their_front() {
     assert!(some.pixels == all.pixels, "another picture");
 }
 
-/// Copies whose patches there is no room to look at are drawn with the finest grid
+/// References whose patches there is no room to look at are drawn with the finest grid
 /// instead of not at all.
 #[test]
-fn copies_beyond_the_room_to_look_at_are_drawn_all_the_same() {
+fn references_beyond_the_room_to_look_at_are_drawn_all_the_same() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let drawable = registry.drawable(&NurbsPatch::REFERENCES).unwrap();
     // Two leaves far beside what is seen, though the sphere around both is not: all
-    // of these copies are looked at, and then nothing of them is drawn.
+    // of these references are looked at, and then nothing of them is drawn.
     let shape: Vec<NurbsPatch> = [Vec3::new(10.0, -15.0, 0.0), Vec3::new(30.0, 15.0, 0.0)]
         .iter()
         .flat_map(|&offset| {
@@ -1025,7 +1025,7 @@ fn copies_beyond_the_room_to_look_at_are_drawn_all_the_same() {
     let detail = (drawable.detail)(&shape);
     let view = Mat4::orthographic_rh(-6.0, 6.0, -4.0, 4.0, 40.0, 0.1)
         * Mat4::look_at_rh(Vec3::Z * 20.0, Vec3::ZERO, Vec3::Y);
-    let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+    let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
     row.transform = Similarity {
         rotation: Quat::IDENTITY.into(),
         offset: Vec3::ZERO,
@@ -1050,16 +1050,16 @@ fn copies_beyond_the_room_to_look_at_are_drawn_all_the_same() {
     assert_eq!((room.triangles, room.looked_at), (0, most.looked_at));
 }
 
-/// Far away only some of many copies are drawn, larger: together they cover as
+/// Far away only some of many references are drawn, larger: together they cover as
 /// much of the picture as all of them would, from any distance.
 #[test]
-fn far_copies_are_fewer_and_cover_as_much() {
+fn far_references_are_fewer_and_cover_as_much() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     // Squares which face the camera, spread out so that few are in front of
     // others, over much more than is seen.
     let side = 0.1f32;
@@ -1067,11 +1067,11 @@ fn far_copies_are_fewer_and_cover_as_much() {
     let detail = (drawable.detail)(&shape);
     const ACROSS: usize = 160;
     let apart = 0.4f32;
-    let rows: Vec<CopyRow> = (0..ACROSS * ACROSS)
+    let rows: Vec<ReferenceRow> = (0..ACROSS * ACROSS)
         .map(|index| {
             let at = Vec2::new((index % ACROSS) as f32, (index / ACROSS) as f32);
             let at = (at - ACROSS as f32 / 2.0) * apart;
-            let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+            let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
             row.transform = Similarity {
                 rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
                 offset: at.extend(0.0),
@@ -1082,7 +1082,7 @@ fn far_copies_are_fewer_and_cover_as_much() {
         .collect();
     let scene = Scene::new(&device, &queue, drawable, &rows, shape.clone());
     // One in four, too few to leave any out.
-    let few: Vec<CopyRow> = rows.iter().step_by(4).copied().collect();
+    let few: Vec<ReferenceRow> = rows.iter().step_by(4).copied().collect();
     let few_scene = Scene::new(&device, &queue, drawable, &few, shape);
     let mut drawn = Vec::new();
     // How many pixels across the sphere around each is, and what it draws.
@@ -1102,14 +1102,14 @@ fn far_copies_are_fewer_and_cover_as_much() {
         let covered = picture.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
         let part = covered as f32 / picture.pixels.len() as f32;
         let seen = (width / apart) * (height / apart);
-        let copies = picture.triangles as f32 / 2.0 / seen;
-        eprintln!("{pixels} pixels: {part} covered, {copies} of the copies");
+        let references = picture.triangles as f32 / 2.0 / seen;
+        eprintln!("{pixels} pixels: {part} covered, {references} of the references");
         let expected = (side / apart).powi(2);
         assert!(
             (part / expected - 1.0).abs() < 0.12,
             "{pixels} pixels: {part} covered instead of {expected}"
         );
-        drawn.push(copies);
+        drawn.push(references);
         let all = few_scene.draw(view, detail).triangles as f32 / 2.0;
         assert!(
             (all / (seen / 4.0) - 1.0).abs() < 0.15,
@@ -1123,16 +1123,16 @@ fn far_copies_are_fewer_and_cover_as_much() {
     assert!(drawn[3] < 0.15, "{drawn:?}");
 }
 
-/// The colour of a copy is as likely to be any other one after far ones are thinned out:
+/// The colour of a reference is as likely to be any other one after far ones are thinned out:
 /// which ones stay has nothing to do with the random number a material gives them.
 #[test]
-fn far_copies_keep_their_mix_of_colours() {
+fn far_references_keep_their_mix_of_colours() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.2, 0.3)]);
     let detail = (drawable.detail)(&shape);
     let aspect = WIDTH as f32 / HEIGHT as f32;
@@ -1148,9 +1148,12 @@ fn far_copies_keep_their_mix_of_colours() {
         scene.in_places = in_places;
         scene.material = random_material(&registry, seed);
         let drawn = scene.draw(view, detail);
-        let copies = drawn.triangles / 2;
-        assert!(copies < 20_000, "{copies} of 70000 copies are drawn");
-        // Only what a copy covers all of: the others are mixed with what is behind.
+        let references = drawn.triangles / 2;
+        assert!(
+            references < 20_000,
+            "{references} of 70000 references are drawn"
+        );
+        // Only what a reference covers all of: the others are mixed with what is behind.
         let colours = drawn.pixels.iter().filter(|p| p[2] == 255);
         let numbers: Vec<f32> = colours.map(|p| (p[0] as f32 / 255.0).powf(2.2)).collect();
         assert!(numbers.len() > 5_000, "{} pixels", numbers.len());
@@ -1162,7 +1165,7 @@ fn far_copies_keep_their_mix_of_colours() {
     }
 }
 
-/// A material whose red is a number of each copy.
+/// A material whose red is a number of each reference.
 fn random_material(registry: &NodeRegistry, seed: u32) -> String {
     let Some(ShaderOp::Function { library, .. }) =
         registry.shader(&oneiroi_nodes::material::RANDOM)
@@ -1193,29 +1196,29 @@ fn a_finer_screen_of_the_same_size_shows_the_same() {
     let perspective = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1);
     let ball: Vec<u32> = bytemuck::pod_collect_to_vec(&[Sphere::new(Vec3::ONE)]);
     let leaf: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
-    let mut middle: CopyRow = bytemuck::Zeroable::zeroed();
+    let mut middle: ReferenceRow = bytemuck::Zeroable::zeroed();
     middle.transform = Similarity {
         rotation: Quat::IDENTITY.into(),
         offset: Vec3::ZERO,
         scale: 1.0,
     };
     // 810 leaves in 90 places, which are culled as a whole first.
-    let mut trees: Vec<CopyRow> = twigs(90 * 50).into_iter().step_by(50).collect();
+    let mut trees: Vec<ReferenceRow> = twigs(90 * 50).into_iter().step_by(50).collect();
     trees.extend(twigs(810).into_iter().map(|mut row| {
         row.transform.offset *= 0.15;
         row
     }));
     // From close by to so far that they are thinned out.
     for (drawable, shape, rows, in_places, eyes) in [
-        (&Sphere::COPIES, ball, vec![middle], 0, &[3.0, 12.0][..]),
+        (&Sphere::REFERENCES, ball, vec![middle], 0, &[3.0, 12.0][..]),
         (
-            &Plane::COPIES,
+            &Plane::REFERENCES,
             leaf.clone(),
             twigs(70_000),
             0,
             &[32.0, 150.0],
         ),
-        (&Plane::COPIES, leaf, trees, 90, &[32.0, 150.0]),
+        (&Plane::REFERENCES, leaf, trees, 90, &[32.0, 150.0]),
     ] {
         let drawable = registry.drawable(drawable).unwrap();
         let detail = (drawable.detail)(&shape);
@@ -1240,7 +1243,7 @@ fn a_finer_screen_of_the_same_size_shows_the_same() {
 }
 
 /// `count` leaves, in twigs all around the origin.
-fn twigs(count: usize) -> Vec<CopyRow> {
+fn twigs(count: usize) -> Vec<ReferenceRow> {
     let random = |index: usize, salt: u32| {
         let hash = (index as u32 ^ salt).wrapping_mul(0x9e37_79b1);
         let hash = (hash ^ hash >> 15).wrapping_mul(0x85eb_ca77);
@@ -1256,7 +1259,7 @@ fn twigs(count: usize) -> Vec<CopyRow> {
                 random(twig, 2) - 0.5,
                 random(twig, 3) - 0.5,
             );
-            let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+            let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
             row.transform = Similarity {
                 rotation: Quat::from_euler(
                     glam::EulerRot::XYZ,
@@ -1273,7 +1276,7 @@ fn twigs(count: usize) -> Vec<CopyRow> {
         .collect()
 }
 
-/// A test for a whole cluster leaves out no copy which its own test would not:
+/// A test for a whole cluster leaves out no reference which its own test would not:
 /// the same is drawn, wherever the camera is.
 #[test]
 fn clusters_leave_out_only_what_is_not_drawn() {
@@ -1282,7 +1285,7 @@ fn clusters_leave_out_only_what_is_not_drawn() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.2, 0.3)]);
     let detail = (drawable.detail)(&shape);
     // The last cluster is not full.
@@ -1326,9 +1329,9 @@ fn clusters_leave_out_only_what_is_not_drawn() {
 }
 
 /// A block of `rows` twigs in `places` places `apart` from each other, first as a table of
-/// both and then with a row for each copy.
-fn placed_twice(places: usize, rows: usize, apart: f32) -> (Vec<CopyRow>, Vec<CopyRow>) {
-    let mut table: Vec<CopyRow> = twigs(places * 50).into_iter().step_by(50).collect();
+/// both and then with a row for each reference.
+fn placed_twice(places: usize, rows: usize, apart: f32) -> (Vec<ReferenceRow>, Vec<ReferenceRow>) {
+    let mut table: Vec<ReferenceRow> = twigs(places * 50).into_iter().step_by(50).collect();
     for place in &mut table {
         place.transform.offset *= Vec3::new(apart, 1.0, apart);
     }
@@ -1336,13 +1339,13 @@ fn placed_twice(places: usize, rows: usize, apart: f32) -> (Vec<CopyRow>, Vec<Co
         row.transform.offset *= 0.15;
         row
     }));
-    let total = CopyTotal {
+    let total = ReferenceTotal {
         places: places as u32,
         block_rows: rows as u32,
         ..Default::default()
     };
-    let copies = CopyTable::new(&table, total).iter().collect();
-    (table, copies)
+    let references = ReferenceTable::new(&table, total).iter().collect();
+    (table, references)
 }
 
 /// Such a block with those places in `outer` ones, `places` in each, and then with a place
@@ -1352,10 +1355,10 @@ fn placed_thrice(
     places: usize,
     rows: usize,
     apart: f32,
-) -> (Vec<CopyRow>, Vec<CopyRow>) {
+) -> (Vec<ReferenceRow>, Vec<ReferenceRow>) {
     let (table, _) = placed_twice(outer * places, rows, apart);
     let (around, rows) = table.split_at(outer * places);
-    let mut table: Vec<CopyRow> = around.iter().step_by(places).copied().collect();
+    let mut table: Vec<ReferenceRow> = around.iter().step_by(places).copied().collect();
     table.extend(around[..places].iter().map(|row| {
         let mut row = *row;
         row.transform.offset *= 0.4;
@@ -1376,17 +1379,17 @@ fn covered(drawn: &Drawn) -> usize {
     drawn.pixels.iter().filter(|p| p[..3] != [0; 3]).count()
 }
 
-/// Copies which are kept as places of a block are drawn like a row for each of them: the
+/// References which are kept as places of a block are drawn like a row for each of them: the
 /// same ones are left out, and the others are as fine and where they would be. Far away
 /// other ones are thinned out, but as many.
 #[test]
-fn places_of_a_block_are_drawn_like_their_copies() {
+fn places_of_a_block_are_drawn_like_their_references() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
     let detail = (drawable.detail)(&shape);
     let aspect = WIDTH as f32 / HEIGHT as f32;
@@ -1398,8 +1401,8 @@ fn places_of_a_block_are_drawn_like_their_copies() {
         (90, 810, true),
         (30, 3000, true),
     ] {
-        let (table, copies) = placed_twice(places, block, 1.0);
-        let mut rows = Scene::new(&device, &queue, drawable, &copies, shape.clone());
+        let (table, references) = placed_twice(places, block, 1.0);
+        let mut rows = Scene::new(&device, &queue, drawable, &references, shape.clone());
         let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
         scene.in_places = places as u32;
         (rows.quads, scene.quads) = (quads, quads);
@@ -1421,7 +1424,7 @@ fn places_of_a_block_are_drawn_like_their_copies() {
             scene.known = true;
             let again = scene.draw(view, detail);
             assert_eq!(again.triangles, each.triangles, "from {eye}");
-            // The threads of the culling put copies into the list in any order. It shows
+            // The threads of the culling put references into the list in any order. It shows
             // where two are as deep at a pixel: one of 5000, now and then.
             let pixels = again.pixels.iter().zip(&each.pixels);
             let other = pixels.filter(|(a, b)| a != b).count();
@@ -1455,7 +1458,7 @@ fn places_of_a_block_are_drawn_like_their_copies() {
     }
 }
 
-/// Places in places are drawn like a place for each of them: the same copies stay, with the
+/// Places in places are drawn like a place for each of them: the same references stay, with the
 /// same colours.
 #[test]
 fn places_in_places_are_drawn_like_places() {
@@ -1464,7 +1467,7 @@ fn places_in_places_are_drawn_like_places() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
     let detail = (drawable.detail)(&shape);
     let aspect = WIDTH as f32 / HEIGHT as f32;
@@ -1520,24 +1523,25 @@ fn places_in_places_are_drawn_like_places() {
     }
 }
 
-/// Where more copies are seen than a view has room for, fewer and larger ones are drawn,
+/// Where more references are seen than a view has room for, fewer and larger ones are drawn,
 /// which cover as much: none are missing in some part of the picture.
 #[test]
-fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
+fn a_view_of_more_references_than_it_has_room_for_is_thinned_out_evenly() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     // Large enough on screen that none would be thinned out for their size.
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 2.0)]);
     let detail = (drawable.detail)(&shape);
     let (places, block) = (1000, 2000);
-    let (table, copies) = placed_twice(places, block, 2.0);
+    let (table, references) = placed_twice(places, block, 2.0);
     let view = Mat4::orthographic_rh(-80.0, 80.0, -60.0, 60.0, 200.0, 0.1)
         * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
-    let expected = Scene::new(&device, &queue, drawable, &copies, shape.clone()).draw(view, detail);
+    let expected =
+        Scene::new(&device, &queue, drawable, &references, shape.clone()).draw(view, detail);
     let mut scene = Scene::new(&device, &queue, drawable, &table, shape);
     scene.in_places = places as u32;
     let drawn = scene.draw(view, detail);
@@ -1570,16 +1574,16 @@ fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
     );
 }
 
-/// Where blocks are smaller than a pixel, most have no copy at all, but those are missing
+/// Where blocks are smaller than a pixel, most have no reference at all, but those are missing
 /// nowhere in particular.
 #[test]
-fn blocks_without_any_copy_left_are_missing_evenly() {
+fn blocks_without_any_reference_left_are_missing_evenly() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     const ACROSS: usize = 500;
     const BLOCK: usize = 1000;
     // Each covers a quarter of its place, in pieces far smaller than a pixel.
@@ -1589,7 +1593,7 @@ fn blocks_without_any_copy_left_are_missing_evenly() {
     let at = |across: usize, index: usize, apart: f32| {
         let at = Vec2::new((index % across) as f32, (index / across) as f32);
         let at = (at + 0.5 - across as f32 / 2.0) * apart;
-        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
         row.transform = Similarity {
             rotation: Quat::IDENTITY.into(),
             offset: Vec3::new(at.x, 0.0, at.y),
@@ -1601,7 +1605,7 @@ fn blocks_without_any_copy_left_are_missing_evenly() {
     // Once as places, and once more of them as places in places: more than a view lists.
     for (outer, across) in [(0, ACROSS), (10, ACROSS * 3 / 10)] {
         let places = across * across;
-        let mut table: Vec<CopyRow> = Vec::new();
+        let mut table: Vec<ReferenceRow> = Vec::new();
         table.extend((0..outer * outer).map(|index| at(outer, index, across as f32)));
         table.extend((0..places).map(|index| at(across, index, 1.0)));
         table.extend(block.clone());
@@ -1614,11 +1618,11 @@ fn blocks_without_any_copy_left_are_missing_evenly() {
         let view = Mat4::orthographic_rh(-half, half, -half, half, 200.0, 0.1)
             * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
         let drawn = scene.draw(view, detail);
-        let copies = drawn.triangles / 2;
-        eprintln!("{copies} copies of {places} blocks");
+        let references = drawn.triangles / 2;
+        eprintln!("{references} references to {places} blocks");
         assert!(
-            (10_000..places as u32 / 5).contains(&copies),
-            "{copies} copies"
+            (10_000..places as u32 / 5).contains(&references),
+            "{references} references"
         );
         let mut tiles = [0u32; 64];
         for (index, pixel) in drawn.pixels.iter().enumerate() {
@@ -1638,16 +1642,16 @@ fn blocks_without_any_copy_left_are_missing_evenly() {
 }
 
 /// A field of blocks covers as much of itself from however far away it is seen, also where
-/// each of its copies is a hundredth of a pixel.
+/// each of its references is a hundredth of a pixel.
 #[test]
-fn blocks_of_tiny_copies_do_not_vanish() {
+fn blocks_of_tiny_references_do_not_vanish() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
-    // Few enough that there is room for a sixteenth of all copies.
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
+    // Few enough that there is room for a sixteenth of all references.
     const ACROSS: usize = 80;
     const BLOCK: usize = 1024;
     let side = (0.25f32 / BLOCK as f32).sqrt();
@@ -1656,7 +1660,7 @@ fn blocks_of_tiny_copies_do_not_vanish() {
     let at = |across: usize, index: usize, apart: f32| {
         let at = Vec2::new((index % across) as f32, (index / across) as f32);
         let at = (at + 0.5 - across as f32 / 2.0) * apart;
-        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
         row.transform = Similarity {
             rotation: Quat::IDENTITY.into(),
             offset: Vec3::new(at.x, 0.0, at.y),
@@ -1665,7 +1669,7 @@ fn blocks_of_tiny_copies_do_not_vanish() {
         row
     };
     let places = ACROSS * ACROSS;
-    let mut table: Vec<CopyRow> = (0..places).map(|index| at(ACROSS, index, 1.0)).collect();
+    let mut table: Vec<ReferenceRow> = (0..places).map(|index| at(ACROSS, index, 1.0)).collect();
     table.extend((0..BLOCK).map(|index| at(32, index, 1.0 / 32.0)));
     let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
     scene.in_places = places as u32;
@@ -1678,14 +1682,14 @@ fn blocks_of_tiny_copies_do_not_vanish() {
         let part = covered(&drawn) as f32 / field;
         let pixels = side / (2.0 * half) * HEIGHT as f32;
         eprintln!(
-            "{part} covered by {} copies of {pixels} pixels",
+            "{part} covered by {} references to {pixels} pixels",
             drawn.triangles / 2
         );
         assert!((0.15..0.3).contains(&part), "{part} at {pixels} pixels");
     }
 }
 
-/// However many blocks are far away, one close by keeps all of its copies: far ones are
+/// However many blocks are far away, one close by keeps all of its references: far ones are
 /// thinned out first.
 #[test]
 fn far_blocks_do_not_thin_out_a_near_one() {
@@ -1694,13 +1698,13 @@ fn far_blocks_do_not_thin_out_a_near_one() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     const ACROSS: usize = 32;
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(1.0, 1.0)]);
     let detail = (drawable.detail)(&shape);
     // A wall which faces the camera, without any gaps.
     let row = |offset: Vec3| {
-        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
         row.transform = Similarity {
             rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
             offset,
@@ -1708,7 +1712,7 @@ fn far_blocks_do_not_thin_out_a_near_one() {
         };
         row
     };
-    let block: Vec<CopyRow> = (0..ACROSS * ACROSS)
+    let block: Vec<ReferenceRow> = (0..ACROSS * ACROSS)
         .map(|index| {
             let at = Vec2::new((index % ACROSS) as f32, (index / ACROSS) as f32) + 0.5;
             row((at - ACROSS as f32 / 2.0).extend(0.0))
@@ -1726,8 +1730,8 @@ fn far_blocks_do_not_thin_out_a_near_one() {
         place(Vec3::new((x - 49.5) * 40.0, 0.0, -2000.0 - z * 2.0))
     });
     let view = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1);
-    let draw = |places: Vec<CopyRow>| {
-        let table: Vec<CopyRow> = places.iter().chain(&block).copied().collect();
+    let draw = |places: Vec<ReferenceRow>| {
+        let table: Vec<ReferenceRow> = places.iter().chain(&block).copied().collect();
         let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
         scene.in_places = places.len() as u32;
         scene.material = random_material(&registry, 0);
@@ -1737,31 +1741,31 @@ fn far_blocks_do_not_thin_out_a_near_one() {
     let among = draw(std::iter::once(near).chain(far).collect());
     assert_eq!(alone.triangles, 2 * (ACROSS * ACROSS) as u32);
     let far = (among.triangles - alone.triangles) / 2;
-    assert!(far > 100_000, "only {far} far copies are drawn");
+    assert!(far > 100_000, "only {far} far references are drawn");
     let differ = |alone: &[u8; 4], among: &[u8; 4]| alone[..3] != [0; 3] && alone != among;
     let differ = (alone.pixels.iter().zip(&among.pixels))
         .filter(|(alone, among)| differ(alone, among))
         .count();
     let covered = covered(&alone);
-    eprintln!("{differ} of {covered} pixels differ in front of {far} copies");
+    eprintln!("{differ} of {covered} pixels differ in front of {far} references");
     assert!(covered > 20_000, "{covered} pixels");
     // Only the border is mixed with what is behind.
     assert!(differ * 50 <= covered, "{differ} of {covered}");
 }
 
-/// The workgroups of the culling are wrapped beyond a number of copies.
+/// The workgroups of the culling are wrapped beyond a number of references.
 #[test]
-fn copies_beyond_a_row_of_workgroups_are_drawn_once() {
+fn references_beyond_a_row_of_workgroups_are_drawn_once() {
     let Some((device, queue)) = device() else {
         return;
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 2.0)]);
     let detail = (drawable.detail)(&shape);
     // All but one in the first row and one in the second are behind the camera.
-    let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+    let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
     row.transform = Similarity {
         rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
         offset: Vec3::Z * 100.0,
@@ -1810,10 +1814,10 @@ fn small_patches_of_a_large_instance_are_still_left_out() {
             })
         })
         .collect();
-    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let drawable = registry.drawable(&NurbsPatch::REFERENCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&spread);
     let detail = (drawable.detail)(&shape);
-    let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+    let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
     row.transform = Similarity {
         rotation: Quat::IDENTITY.into(),
         offset: Vec3::ZERO,
@@ -1847,7 +1851,7 @@ fn only_open_patches_have_a_single_step() {
         (registry.drawable(shape).unwrap().detail)(words)?.single_step()
     };
     let planes = [Plane::new(1.0, 0.5), Plane::new(3.0, 2.0)];
-    let found = single_step_of(&Plane::COPIES, bytemuck::cast_slice(&planes));
+    let found = single_step_of(&Plane::REFERENCES, bytemuck::cast_slice(&planes));
     let longest_line = 3.0;
     let flat = SingleStep {
         error: 0.0,
@@ -1870,7 +1874,9 @@ fn only_open_patches_have_a_single_step() {
             off = off.max(drawn.distance(patch.point(u, v).0));
         }
         let words: Vec<u32> = bytemuck::pod_collect_to_vec(std::slice::from_ref(patch));
-        let found = single_step_of(&NurbsPatch::COPIES, &words).unwrap().error;
+        let found = single_step_of(&NurbsPatch::REFERENCES, &words)
+            .unwrap()
+            .error;
         assert!(
             off <= found && found < 2.5 * off,
             "off by {off}, not by {found}"
@@ -1878,12 +1884,12 @@ fn only_open_patches_have_a_single_step() {
     }
     let sphere = [Sphere::new(Vec3::ONE)];
     assert_eq!(
-        single_step_of(&Sphere::COPIES, bytemuck::cast_slice(&sphere)),
+        single_step_of(&Sphere::REFERENCES, bytemuck::cast_slice(&sphere)),
         None
     );
     let (tori, _) = Torus::examples().remove(0);
     assert_eq!(
-        single_step_of(&Torus::COPIES, bytemuck::cast_slice(&tori)),
+        single_step_of(&Torus::REFERENCES, bytemuck::cast_slice(&tori)),
         None
     );
 }

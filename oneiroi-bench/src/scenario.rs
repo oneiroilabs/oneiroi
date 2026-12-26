@@ -447,8 +447,8 @@ pub const SCENARIOS: &[Scenario] = &[
             build: |registry, _, _| {
                 let mut b = ProgramBuilder::new("instances realized");
                 let placed = rings_on_curves(&mut b, registry);
-                let copies = b.generic(registry, &REALIZE, &[placed]).unwrap()[0];
-                b.output("copies", copies);
+                let references = b.generic(registry, &REALIZE, &[placed]).unwrap()[0];
+                b.output("references", references);
                 b.finish()
             },
             setup: points,
@@ -599,7 +599,7 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "meadow",
-        about: "Spheres on points spread over a ground plane, as many thousands as the first number, a little denser: what is evaluated is a recipe, views make the copies",
+        about: "Spheres on points spread over a ground plane, as many thousands as the first number, a little denser: what is evaluated is a recipe, views make the references",
         sizes: MEADOWS,
         quick: MEADOWS_QUICK,
         work: Work::One {

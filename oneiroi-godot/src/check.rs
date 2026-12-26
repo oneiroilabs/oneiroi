@@ -26,7 +26,7 @@ use crate::{device::GodotExecutor, library::OneiroiLibrary, runtime::Runtime};
 /// How large the plane of the graph `scattered` is, and how dense its points are.
 const SPREAD: (f32, f32) = (2.0, 4.0);
 
-/// Copies of copies, which are either kept as places or with a row each:
+/// References to references, which are either kept as places or with a row each:
 ///
 /// - `wall`: 300 rows above each other of 300 cones, each as shiny as its number says.
 /// - `chains`: the same of circles, which are lines.
@@ -89,15 +89,17 @@ fn nested(name: &str) -> Option<Graph> {
             grids.iter().map(grid).collect::<Option<_>>()?
         }
     };
-    let copies = points.into_iter().try_fold(shape, |shape, points| {
-        let copies = graph.add("instance.on_points");
-        graph.connect(points, "points", copies, "points").ok()?;
-        graph.connect(shape.0, shape.1, copies, "shape").ok()?;
+    let references = points.into_iter().try_fold(shape, |shape, points| {
+        let references = graph.add("instance.on_points");
+        graph.connect(points, "points", references, "points").ok()?;
+        graph.connect(shape.0, shape.1, references, "shape").ok()?;
         let align = Align::Position as u32;
-        graph.set(copies, "align", align).ok()?;
-        Some((copies, "instances"))
+        graph.set(references, "align", align).ok()?;
+        Some((references, "instances"))
     })?;
-    graph.add_output("copies", copies.0, copies.1).ok()?;
+    graph
+        .add_output("references", references.0, references.1)
+        .ok()?;
     Some(graph)
 }
 
@@ -111,7 +113,7 @@ impl OneiroiCheck {
     /// a `painted` one, once for each unit of x and y with the image
     /// `user://painted.res`, `scattered` ones of a fifth of the size, see `points`, or
     /// `rings`: a circle and three by two smaller ones a meter apart. Those of [`nested`] are
-    /// copies of copies.
+    /// references to references.
     #[func]
     fn example(name: GString) -> Option<Gd<OneiroiLibrary>> {
         let mut library = Library::new();
@@ -160,11 +162,11 @@ impl OneiroiCheck {
                 graph.set(points, "density", SPREAD.1).ok()?;
                 let sphere = graph.add("surface.sphere");
                 graph.set(sphere, "radius", 1.0f32).ok()?;
-                let copies = graph.add("instance.on_points");
-                graph.connect(points, "points", copies, "points").ok()?;
-                graph.connect(sphere, "surface", copies, "shape").ok()?;
-                graph.set(copies, "scale", 0.2f32).ok()?;
-                graph.add_output("surface", copies, "instances").ok()?;
+                let references = graph.add("instance.on_points");
+                graph.connect(points, "points", references, "points").ok()?;
+                graph.connect(sphere, "surface", references, "shape").ok()?;
+                graph.set(references, "scale", 0.2f32).ok()?;
+                graph.add_output("surface", references, "instances").ok()?;
                 library.insert(graph);
             }
             "rings" => {
@@ -174,13 +176,17 @@ impl OneiroiCheck {
                 let points = graph.add("points.grid");
                 graph.set(points, "count_x", 3u32).ok()?;
                 graph.set(points, "count_z", 2u32).ok()?;
-                let copies = graph.add("instance.on_points");
-                graph.connect(points, "points", copies, "points").ok()?;
-                graph.connect(circle, "circle", copies, "shape").ok()?;
-                graph.set(copies, "scale", 0.3f32).ok()?;
-                graph.set(copies, "align", Align::Position as u32).ok()?;
+                let references = graph.add("instance.on_points");
+                graph.connect(points, "points", references, "points").ok()?;
+                graph.connect(circle, "circle", references, "shape").ok()?;
+                graph.set(references, "scale", 0.3f32).ok()?;
+                graph
+                    .set(references, "align", Align::Position as u32)
+                    .ok()?;
                 graph.add_output("one", circle, "circle").ok()?;
-                graph.add_output("copies", copies, "instances").ok()?;
+                graph
+                    .add_output("references", references, "instances")
+                    .ok()?;
                 library.insert(graph);
             }
             "fence" => {
@@ -211,14 +217,14 @@ impl OneiroiCheck {
         Some(resource)
     }
 
-    /// Starts anew, with copies kept as places of a block or with a row for each. Nothing may
+    /// Starts anew, with references kept as places of a block or with a row for each. Nothing may
     /// be shown.
     #[func]
     fn restart(places: bool) {
         Runtime::restart(places);
     }
 
-    /// How many rows the copies `node` shows are kept in: places which others are in,
+    /// How many rows the references `node` shows are kept in: places which others are in,
     /// places of a block, and the rows of the block.
     #[func]
     fn kept(node: Gd<Node>) -> Vector3i {
@@ -369,7 +375,7 @@ impl Check {
             if self.gpu.fetch_groups(a, name) != self.cpu.fetch_groups(b, name) {
                 wrong = Some("the groups differ".into());
             }
-            // Copies are only right with the shape they are of.
+            // References are only right with the shape they are of.
             let shapes = (
                 self.gpu.prototype_keys(a, name),
                 self.cpu.prototype_keys(b, name),

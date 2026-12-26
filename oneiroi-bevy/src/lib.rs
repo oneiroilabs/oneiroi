@@ -4,7 +4,7 @@
 //! [`Transform`]: a graph of a file, as the editor saves it. Programs built
 //! in Rust go into the [`Oneiroi`] resource, and [`OneiroiInstance`]s of them
 //! are spawned. Both run on the device Bevy draws with, and every output which
-//! can be drawn as it is, a surface, a curve or copies of them, is drawn in
+//! can be drawn as it is, a surface, a curve or references to them, is drawn in
 //! Bevy's main pass right from where it was computed: with as much detail as
 //! there is to see, and the materials of its graph in the light of Bevy, with
 //! every light, environment map and fog its own meshes have. The images
@@ -39,12 +39,12 @@ use oneiroi::{
 };
 
 mod bakes;
-mod copies;
 mod global;
 mod graph;
 mod light;
 #[cfg(test)]
 mod pictures;
+mod references;
 mod render;
 mod shadows;
 mod shown;

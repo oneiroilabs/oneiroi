@@ -1,4 +1,4 @@
-// How a copy on a frame is turned, as an `Align` says: the same as
+// How a reference on a frame is turned, as an `Align` says: the same as
 // `aligned` of oneiroi-nodes. Needs `similarity.wgsl` and the words of
 // `Align`.
 fn aligned_rotation(normal: vec3<f32>, binormal: vec3<f32>, tangent: vec3<f32>, align: u32) -> vec4<f32> {

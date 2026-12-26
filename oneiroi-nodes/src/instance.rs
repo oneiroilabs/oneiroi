@@ -1,12 +1,12 @@
-//! Copies of shapes: rows which each put a group of a shape somewhere,
+//! References to shapes: rows which each put a group of a shape somewhere,
 //! turned, scaled and moved. The shape itself is not repeated, the rows
-//! refer to it, see [`TypeInfo::copies`].
+//! refer to it, see [`TypeInfo::references`].
 //!
 //! - [`INSTANCE`] puts a shape onto points,
-//! - [`TRANSFORM`] puts it somewhere else, or moves copies further,
-//! - [`REALIZE`] repeats the shape for each copy, for nodes which need the
+//! - [`TRANSFORM`] puts it somewhere else, or moves references further,
+//! - [`REALIZE`] repeats the shape for each reference, for nodes which need the
 //!   shapes themselves. Lowering puts it in front of a port which takes a
-//!   shape where copies are linked to it.
+//!   shape where references are linked to it.
 
 use std::marker::PhantomData;
 
@@ -20,7 +20,7 @@ use oneiroi_core::{
     },
     store::MOST_BOUND_WORDS,
     tasks::TaskPool,
-    types::{Bounds, CopyRow, CopyTotal, DataType, Similarity, TypeInfo},
+    types::{Bounds, DataType, ReferenceRow, ReferenceTotal, Similarity, TypeInfo},
     wgsl,
     wgsl::{ALIGNED_WGSL, PCG, ROTATE_WGSL, SIMILARITY_WGSL, VARIED_WGSL},
 };
@@ -42,13 +42,13 @@ describe_trait! {
 }
 
 describe_trait! {
-    /// Where copies of a shape can go: poses, like the ones along a curve,
+    /// Where references to a shape can go: poses, like the ones along a curve,
     /// or points spread over a shape by Distribute Points, which are only
     /// made where they are drawn.
     pub const POINTS = "points" { kinds: [Points] }
 }
 
-/// Where a copy of a shape goes, as a matrix: the shape is scaled, turned
+/// Where a reference to a shape goes, as a matrix: the shape is scaled, turned
 /// and then moved, all about its origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
@@ -119,7 +119,7 @@ pub fn onto_pose(pose: &Pose, scale: f32) -> Similarity {
 }
 
 /// Where a shape put onto `pose` goes, turned as `align` says. The same as
-/// `copy_pose` on the GPU.
+/// `reference_pose` on the GPU.
 pub fn aligned(pose: &Pose, scale: f32, align: Align) -> Similarity {
     let rotation = match align {
         Align::Pose => quat_from_basis(pose.normal, pose.binormal, pose.tangent),
@@ -135,11 +135,11 @@ pub fn aligned(pose: &Pose, scale: f32, align: Align) -> Similarity {
     Similarity::new(rotation, scale, pose.position)
 }
 
-/// How the copies of a shape differ from each other: each by numbers of its
-/// own, which come from the seed and which copy it is.
+/// How the references to a shape differ from each other: each by numbers of its
+/// own, which come from the seed and which refer to it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Variation {
-    /// By how much the smallest copies are smaller, from `0` to `1`. None
+    /// By how much the smallest references are smaller, from `0` to `1`. None
     /// gets larger than it would be, so bounds stay what they are.
     pub scale: f32,
     /// How far they are turned at most either way, in degrees.
@@ -148,13 +148,13 @@ pub struct Variation {
 }
 
 impl Variation {
-    /// Whether all copies are the same.
+    /// Whether all references are the same.
     pub fn is_none(&self) -> bool {
         self.scale == 0.0 && self.turn == 0.0
     }
 
-    /// `transform` of the copy on point `index`, varied. The same as
-    /// `copy_pose` on the GPU.
+    /// `transform` of the reference on point `index`, varied. The same as
+    /// `reference_pose` on the GPU.
     pub fn stored(&self, transform: Similarity, align: Align, index: u32) -> Similarity {
         if self.is_none() {
             return transform;
@@ -162,7 +162,7 @@ impl Variation {
         self.of(transform, align, pcg(index ^ pcg(self.seed)))
     }
 
-    /// `transform` as the copy which `hash` belongs to alone has it. The
+    /// `transform` as the reference which `hash` belongs to alone has it. The
     /// same as `varied_scale` and `varied_rotation` on the GPU.
     pub fn of(&self, transform: Similarity, align: Align, hash: u32) -> Similarity {
         let random = |salt: u32| unit(pcg(hash ^ salt));
@@ -181,7 +181,7 @@ impl Variation {
     }
 }
 
-/// How each point gets its copy, as the inputs of [`INSTANCE`] say.
+/// How each point gets its reference, as the inputs of [`INSTANCE`] say.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Placing {
     pub scale: f32,
@@ -204,16 +204,16 @@ impl Placing {
         }
     }
 
-    /// Writes the `each` rows of the copy on every one of `points`, given
-    /// where it goes. Whether the copies vary is asked once and not for each
+    /// Writes the `each` rows of the reference on every one of `points`, given
+    /// where it goes. Whether the references vary is asked once and not for each
     /// of them, so the ones which do not cost nothing for it.
     fn write(
         &self,
         tasks: &dyn TaskPool,
         points: &[Pose],
         each: usize,
-        rows: &mut [CopyRow],
-        write: impl Fn(usize, Similarity, &mut [CopyRow]) + Sync,
+        rows: &mut [ReferenceRow],
+        write: impl Fn(usize, Similarity, &mut [ReferenceRow]) + Sync,
     ) {
         let Self {
             scale,
@@ -234,17 +234,17 @@ impl Placing {
 
 /// A shape which can be placed by reference.
 pub trait Shape: DataType + Sync + Send {
-    /// The type of copies of it.
-    const COPIES: TypeInfo;
-    /// What copies of it are called, for people.
-    const COPIES_LABEL: &'static str;
+    /// The type of references to it.
+    const REFERENCES: TypeInfo;
+    /// What references to it are called, for people.
+    const REFERENCES_LABEL: &'static str;
 
     /// Some of it, in groups, with the offsets of the groups, to compare
     /// both kernels with.
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)>;
 }
 
-/// A shape whose copies can also be realized, see
+/// A shape whose references can also be realized, see
 /// [`REALIZE`].
 pub trait Placeable: Shape {
     fn placed(&self, place: &Placement) -> Self;
@@ -296,7 +296,7 @@ fn placement_of(t: Similarity) -> Placement {
     return Placement(rotation, t.scale, t.offset);
 }
 
-fn realize_copy(index: u32) -> CopyRow {
+fn realize_reference(index: u32) -> ReferenceRow {
     let places = in_instances_places();
     if (places == 0u) {
         return in_instances(index);
@@ -311,11 +311,11 @@ fn realize_copy(index: u32) -> CopyRow {
         place.first += around.first;
     }
     let row = in_instances(outer + places + index % block);
-    return CopyRow(similarity_then(place.transform, row.transform), row.group, place.first + row.first);
+    return ReferenceRow(similarity_then(place.transform, row.transform), row.group, place.first + row.first);
 }
 
 fn realize_shapes(index: u32) -> Shape {
-    let row = realize_copy(in_instances_row_of(index));
+    let row = realize_reference(in_instances_row_of(index));
     let element = in_instances_prototype(in_instances_prototype_start(row.group) + index - row.first);
     return placed(element, placement_of(row.transform));
 }
@@ -325,7 +325,7 @@ fn realize_offsets(group: u32) -> u32 {
         return 0u;
     }
     if (group < output_len() - 1u) {
-        return realize_copy(group).first;
+        return realize_reference(group).first;
     }
     return in_instances_total();
 }
@@ -337,11 +337,11 @@ fn realize_offsets(group: u32) -> u32 {
 pub(crate) use realize_wgsl;
 
 impl Shape for CurveSegment {
-    const COPIES: TypeInfo = TypeInfo::copies(
+    const REFERENCES: TypeInfo = TypeInfo::references(
         "instances<cubic_nurbs_segment>",
         &<CurveSegment as DataType>::INFO,
     );
-    const COPIES_LABEL: &'static str = "Curve instances";
+    const REFERENCES_LABEL: &'static str = "Curve instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![
@@ -390,9 +390,9 @@ pub(crate) fn swept_example<P: Profile>(
 }
 
 impl Shape for TubePatch {
-    const COPIES: TypeInfo =
-        TypeInfo::copies("instances<tube_patch>", &<TubePatch as DataType>::INFO);
-    const COPIES_LABEL: &'static str = "Tube instances";
+    const REFERENCES: TypeInfo =
+        TypeInfo::references("instances<tube_patch>", &<TubePatch as DataType>::INFO);
+    const REFERENCES_LABEL: &'static str = "Tube instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![swept_example(&[6, 5], &[Circle::new(0.25)])]
@@ -422,9 +422,9 @@ fn placed(value: Shape, place: Placement) -> Shape {
 }
 
 impl Shape for SweptPatch {
-    const COPIES: TypeInfo =
-        TypeInfo::copies("instances<swept_patch>", &<SweptPatch as DataType>::INFO);
-    const COPIES_LABEL: &'static str = "Swept surface instances";
+    const REFERENCES: TypeInfo =
+        TypeInfo::references("instances<swept_patch>", &<SweptPatch as DataType>::INFO);
+    const REFERENCES_LABEL: &'static str = "Swept surface instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         let (profile, _) = crate::curve::example_curves(&[4]);
@@ -462,11 +462,12 @@ fn placed(value: Shape, place: Placement) -> Shape {
 }
 
 /// A circle has no place of its own, it is around the origin in the plane
-/// of x and y. Copies of it can be anywhere, but there is nothing to
+/// of x and y. References to it can be anywhere, but there is nothing to
 /// copy them into.
 impl Shape for Circle {
-    const COPIES: TypeInfo = TypeInfo::copies("instances<circle>", &<Circle as DataType>::INFO);
-    const COPIES_LABEL: &'static str = "Circle instances";
+    const REFERENCES: TypeInfo =
+        TypeInfo::references("instances<circle>", &<Circle as DataType>::INFO);
+    const REFERENCES_LABEL: &'static str = "Circle instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(
@@ -477,49 +478,49 @@ impl Shape for Circle {
 }
 
 generic_node! {
-    /// A copy of a shape on every point: turned to match the pose there,
+    /// A reference to a shape on every point: turned to match the pose there,
     /// scaled, and moved onto it.
     ///
     /// The `x` of the shape goes along the normal of the pose, `y` along its
     /// binormal and `z` along its tangent, the way a profile is swept. A
     /// circle put onto the poses along a curve rings the curve.
     ///
-    /// Nothing of the shape is copied: the copies are instances which refer to
+    /// Nothing of the shape is copied: the references only refer to
     /// it, however many there are.
     pub static INSTANCE = "instance.on_points" {
         label: "Instance on Points",
         category: "Instance",
         inputs {
-            /// Where the copies go, like the poses of Sample Curve. Every point
-            /// gets a copy of all of the shape. Points of Distribute Points
-            /// give copies which are only made where they are drawn, as many as
+            /// Where the references go, like the poses of Sample Curve. Every point
+            /// gets a reference to all of the shape. Points of Distribute Points
+            /// give references which are only made where they are drawn, as many as
             /// can be seen from there.
             port GenericPort::implementing("points", POINTS).required();
-            /// What is copied: a shape, or instances, which are then put onto
+            /// What is placed: a shape, or instances, which are then put onto
             /// every point together. Each group of the shape is an instance of
             /// its own.
             port GenericPort::implementing("shape", PLACEABLE).grouped();
-            /// How large the copies are: all of them, or the largest where
+            /// How large the references are: all of them, or the largest where
             /// `random_scale` makes some smaller.
             port GenericPort::exact::<f32>("scale").with_default(&[1.0f32]).one() => Factor;
-            /// How the copies are turned: as the pose is (`pose`), upright with
+            /// How the references are turned: as the pose is (`pose`), upright with
             /// their `x` where the curve heads and their `y` up, like the posts of
             /// a fence along a path (`upright`), or not at all (`position`).
             port GenericPort::exact::<u32>("align").choices(Align::CHOICES);
-            /// How different the copies are in size: with `0.3` each is up to
+            /// How different the references are in size: with `0.3` each is up to
             /// 30% smaller than `scale`, with `0` they are all the same.
             port GenericPort::exact::<f32>("random_scale").with_default(&[0.0f32]).one() => Fraction in "Random";
-            /// How far each copy is turned at random, in degrees either way:
-            /// `180` turns them every way. Upright and unturned copies turn
+            /// How far each reference is turned at random, in degrees either way:
+            /// `180` turns them every way. Upright and unturned references turn
             /// about their `y`, which is up, others about their `x`, which goes
             /// along the normal of the pose.
             port GenericPort::exact::<f32>("random_turn").with_default(&[0.0f32]).one() => Angle in "Random";
-            /// Another seed gives other random sizes and turns. The copy on a
+            /// Another seed gives other random sizes and turns. The reference on a
             /// point keeps its own when more points come after it.
             port GenericPort::exact::<u32>("seed").with_default(&[0u32]).one() => Seed in "Random";
         }
         outputs {
-            /// The copies, a group of them per point.
+            /// The references, a group of them per point.
             port GenericPort::implementing("instances", PLACEABLE).grouped();
         }
     }
@@ -551,21 +552,21 @@ generic_node! {
 }
 
 generic_node! {
-    /// Copies of the shape where its instances are, for whatever needs the
+    /// References to the shape where its instances are, for whatever needs the
     /// shapes themselves.
     ///
-    /// This costs work and room for every element of every copy, which
+    /// This costs work and room for every element of every reference, which
     /// instances do not. It happens on its own where instances are linked to
     /// a port which takes a shape.
     pub static REALIZE = "instance.realize" {
         label: "Realize Instances",
         category: "Instance",
         inputs {
-            /// The instances to copy the shape for.
+            /// The instances to make a shape of each of.
             port GenericPort::implementing("instances", PLACEABLE);
         }
         outputs {
-            /// The copies, a group per instance.
+            /// The references, a group per instance.
             port GenericPort::implementing("shapes", PLACEABLE).grouped();
         }
     }
@@ -587,8 +588,8 @@ fn example_poses(count: usize) -> Vec<Pose> {
         .collect()
 }
 
-/// Copies of every group of `offsets`, each somewhere else.
-fn example_rows(len: usize, offsets: &[u32]) -> Vec<CopyRow> {
+/// References to every group of `offsets`, each somewhere else.
+fn example_rows(len: usize, offsets: &[u32]) -> Vec<ReferenceRow> {
     let groups = group_ranges(len, offsets);
     let mut first = 0;
     groups
@@ -596,7 +597,7 @@ fn example_rows(len: usize, offsets: &[u32]) -> Vec<CopyRow> {
         .enumerate()
         .map(|(group, range)| {
             let angle = group as f32 * 1.1 + 0.2;
-            let row = CopyRow {
+            let row = ReferenceRow {
                 transform: Similarity::new(
                     Quat::from_euler(glam::EulerRot::XYZ, -angle, angle * 0.5, angle),
                     0.5 + group as f32 * 0.25,
@@ -625,9 +626,9 @@ fn words<T: bytemuck::Pod>(values: &[T]) -> Vec<u32> {
     bytemuck::cast_slice(values).to_vec()
 }
 
-/// The words of copies of example `which` of `S`: the rows, their
-/// offsets, the shape, its offsets and the total of the copies.
-pub(crate) fn copies_example<S: Shape>(
+/// The words of references to example `which` of `S`: the rows, their
+/// offsets, the shape, its offsets and the total of the references.
+pub(crate) fn references_example<S: Shape>(
     which: usize,
 ) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
     let examples = S::examples();
@@ -642,13 +643,13 @@ pub(crate) fn copies_example<S: Shape>(
         Vec::new(),
         words(shape),
         offsets.clone(),
-        CopyTotal::single(rows.len() as u32, total).words(),
+        ReferenceTotal::single(rows.len() as u32, total).words(),
     )
 }
 
-/// The words of `block` copies of the first example of `S` in `places` places, or only the
-/// copies without any: the rows, the shape, its offsets and the total of the copies.
-pub(crate) fn many_copies_example<S: Shape>(
+/// The words of `block` references to the first example of `S` in `places` places, or only the
+/// references without any: the rows, the shape, its offsets and the total of the references.
+pub(crate) fn many_references_example<S: Shape>(
     places: usize,
     block: usize,
 ) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
@@ -656,12 +657,12 @@ pub(crate) fn many_copies_example<S: Shape>(
     let groups = group_ranges(shape.len(), &offsets);
     let placed = |pose: &Pose, scale: f32| onto_pose(pose, scale);
     let mut first = 0;
-    let rows: Vec<CopyRow> = example_poses(block)
+    let rows: Vec<ReferenceRow> = example_poses(block)
         .iter()
         .enumerate()
         .map(|(index, pose)| {
             let group = index % groups.len();
-            let row = CopyRow {
+            let row = ReferenceRow {
                 transform: placed(pose, 0.5),
                 group: group as u32,
                 first,
@@ -670,16 +671,16 @@ pub(crate) fn many_copies_example<S: Shape>(
             row
         })
         .collect();
-    let places: Vec<CopyRow> = example_poses(places)
+    let places: Vec<ReferenceRow> = example_poses(places)
         .iter()
         .enumerate()
-        .map(|(index, pose)| CopyRow {
+        .map(|(index, pose)| ReferenceRow {
             transform: placed(pose, 1.5),
             group: 0,
             first: index as u32 * first,
         })
         .collect();
-    let total = CopyTotal {
+    let total = ReferenceTotal {
         elements: places.len().max(1) as u32 * first,
         block_rows: block as u32,
         block_elements: first,
@@ -691,12 +692,12 @@ pub(crate) fn many_copies_example<S: Shape>(
     (table, words(&shape), offsets, total.words())
 }
 
-/// The box of what [`INSTANCE`] makes, of a shape and of copies alike: the shape
+/// The box of what [`INSTANCE`] makes, of a shape and of references alike: the shape
 /// as it can be on a point, on any place in the box of the points.
 pub(crate) fn instance_bounds(known: &Known<'_>) -> Option<Bounds> {
     let points = bounds::given(known, 0)?;
     let scale = known.value(2, 1.0f32)?;
-    // The smallest copies are nearer to the points than the largest ones.
+    // The smallest references are nearer to the points than the largest ones.
     let least = scale * (1.0 - known.value(4, 0.0f32)?.clamp(0.0, 1.0));
     let shape = bounds::given(known, 1)?;
     let shape = shape.scaled(scale).union(shape.scaled(least));
@@ -718,16 +719,16 @@ fn transform_bounds(known: &Known<'_>) -> Option<Bounds> {
     Some(bounds::given(known, 0)?.placed(&place))
 }
 
-/// `copies` of [`many_copies_example`] in `outer` places.
+/// `references` of [`many_references_example`] in `outer` places.
 pub(crate) fn in_outer_places(
     outer: usize,
     (table, shape, offsets, total): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>),
 ) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
-    let given = CopyTotal::of_words(&total);
-    let places: Vec<CopyRow> = example_poses(outer)
+    let given = ReferenceTotal::of_words(&total);
+    let places: Vec<ReferenceRow> = example_poses(outer)
         .iter()
         .enumerate()
-        .map(|(index, pose)| CopyRow {
+        .map(|(index, pose)| ReferenceRow {
             transform: onto_pose(pose, 0.7),
             group: 0,
             first: index as u32 * given.elements,
@@ -735,7 +736,7 @@ pub(crate) fn in_outer_places(
         .collect();
     let mut rows = words(&places);
     rows.extend(table);
-    let total = CopyTotal {
+    let total = ReferenceTotal {
         elements: given.elements * outer as u32,
         outer: outer as u32,
         ..given
@@ -743,7 +744,7 @@ pub(crate) fn in_outer_places(
     (rows, shape, offsets, total.words())
 }
 
-/// The rows of copies of a shape on every point: one per point and
+/// The rows of references to a shape on every point: one per point and
 /// group of the shape.
 fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<Pose>(0);
@@ -752,7 +753,7 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let starts = group_firsts(&groups);
     let placing = Placing::given(inputs);
     // A row per point and group, written right where it is kept.
-    let rows = outputs.alloc_unset::<CopyRow>(0, points.len() * starts.len());
+    let rows = outputs.alloc_unset::<ReferenceRow>(0, points.len() * starts.len());
     placing.write(
         inputs.tasks(),
         points,
@@ -760,7 +761,7 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         rows,
         |point, transform, rows| {
             for ((group, start), row) in starts.iter().enumerate().zip(rows) {
-                *row = CopyRow {
+                *row = ReferenceRow {
                     transform,
                     group: group as u32,
                     first: point as u32 * covered + start,
@@ -769,7 +770,7 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         },
     );
     outputs.set_groups(0, &per_point(points.len(), groups_count(inputs)));
-    outputs.set_total(0, copy_total(inputs));
+    outputs.set_total(0, reference_total(inputs));
 }
 
 fn groups_count(inputs: &Inputs<'_>) -> usize {
@@ -777,7 +778,7 @@ fn groups_count(inputs: &Inputs<'_>) -> usize {
 }
 
 /// How many elements the groups of input `index` cover together: as many
-/// as one copy of all of them has.
+/// as one reference to all of them has.
 fn covered(inputs: &Inputs<'_>, index: usize) -> u32 {
     inputs
         .groups(index)
@@ -786,7 +787,7 @@ fn covered(inputs: &Inputs<'_>, index: usize) -> u32 {
         .sum()
 }
 
-/// Where the copy of each group starts in a copy of all of them.
+/// Where the reference to each group starts in a reference to all of them.
 fn group_firsts(groups: &[std::ops::Range<usize>]) -> Vec<u32> {
     groups
         .iter()
@@ -798,70 +799,70 @@ fn group_firsts(groups: &[std::ops::Range<usize>]) -> Vec<u32> {
         .collect()
 }
 
-/// A block of copies per point of a shape, each with a row per group.
-fn copy_total(inputs: &Inputs<'_>) -> CopyTotal {
+/// A block of references per point of a shape, each with a row per group.
+fn reference_total(inputs: &Inputs<'_>) -> ReferenceTotal {
     let groups = inputs.group_count(1) as u32;
-    CopyTotal::repeated(
+    ReferenceTotal::repeated(
         inputs.len(0) as u32,
-        CopyTotal::single(groups, covered(inputs, 1)),
+        ReferenceTotal::single(groups, covered(inputs, 1)),
         groups,
     )
 }
 
-/// Fewer copies than that all have a row of their own: they are small, and reading one
+/// Fewer references than that all have a row of their own: they are small, and reading one
 /// row is less work than putting two together.
 const LEAST_IN_PLACES: u64 = 1 << 16;
 
 /// More places than that are kept as places in places. A view puts those together which
 /// it sees, and has room for about as many: with fewer, that would be more memory than the
-/// rows. It also leaves less than 2^13 rows for a block, as copies are counted with 32
-/// bits, so a view can count the copies of the places it has with as many.
+/// rows. It also leaves less than 2^13 rows for a block, as references are counted with 32
+/// bits, so a view can count the references to the places it has with as many.
 const MOST_PLACES: u64 = 1 << 19;
 
-/// How many copies the copies of an input are on every point together, and how those are
+/// How many references the references to an input are on every point together, and how those are
 /// kept. With `PLACES` many of them are the places of a block: the given places on every
-/// point, or the points with all given copies in the block, whichever takes fewer rows.
+/// point, or the points with all given references in the block, whichever takes fewer rows.
 ///
 /// Where the places of all points together would be more than [`MOST_PLACES`], the points
-/// are kept as outer places, in which the given ones are. Copies of such copies only
-/// get more outer places, so however copies are nested, there are three levels at most.
+/// are kept as outer places, in which the given ones are. References to such references only
+/// get more outer places, so however references are nested, there are three levels at most.
 ///
 /// Only from what is known without a row, as the GPU has to be told how much it writes.
-fn copies_of_copies_total<const PLACES: bool>(inputs: &Inputs<'_>) -> CopyTotal {
+fn references_to_references_total<const PLACES: bool>(inputs: &Inputs<'_>) -> ReferenceTotal {
     let points = inputs.len(0) as u32;
     let given = inputs.total(1);
-    let copies = inputs.copies(1) as u32;
-    let written_out = CopyTotal::repeated(points, given, copies);
-    let of_all = |given: CopyTotal| CopyTotal {
+    let references = inputs.references(1) as u32;
+    let written_out = ReferenceTotal::repeated(points, given, references);
+    let of_all = |given: ReferenceTotal| ReferenceTotal {
         elements: written_out.elements,
         ..given
     };
-    let all = u64::from(points) * u64::from(copies);
+    let all = u64::from(points) * u64::from(references);
     if !PLACES || (given.places == 0 && all <= LEAST_IN_PLACES) || points == 0 {
         return written_out;
     }
     if given.outer > 0 {
-        return CopyTotal {
+        return ReferenceTotal {
             outer: points.saturating_mul(given.outer),
             ..of_all(given)
         };
     }
-    let on_points = CopyTotal {
+    let on_points = ReferenceTotal {
         places: points,
         ..written_out
     };
-    let given_places = (given.places > 0).then(|| CopyTotal {
+    let given_places = (given.places > 0).then(|| ReferenceTotal {
         places: points.saturating_mul(given.places),
         ..of_all(given)
     });
-    let rows = |total: &CopyTotal| u64::from(total.place_rows()) + u64::from(total.block_rows);
+    let rows = |total: &ReferenceTotal| u64::from(total.place_rows()) + u64::from(total.block_rows);
     let total = given_places
         .into_iter()
         .chain([on_points])
         .min_by_key(rows)
         .expect("there is one");
     let places = u64::from(points) * u64::from(given.places);
-    let in_places = CopyTotal {
+    let in_places = ReferenceTotal {
         outer: points,
         ..of_all(given)
     };
@@ -869,17 +870,17 @@ fn copies_of_copies_total<const PLACES: bool>(inputs: &Inputs<'_>) -> CopyTotal 
         return in_places;
     }
     // A table which can not be bound at once is only drawn if it is plain rows.
-    let fits = rows(&total) * u64::from(CopyRow::INFO.words) <= u64::from(MOST_BOUND_WORDS);
+    let fits = rows(&total) * u64::from(ReferenceRow::INFO.words) <= u64::from(MOST_BOUND_WORDS);
     match given.places > 0 || (fits && rows(&total) < all) {
         true => total,
         false => written_out,
     }
 }
 
-/// How many rows copies of `total` are, on `points` with the copies of input 1 on each.
-fn copies_of_copies_rows(inputs: &Inputs<'_>, total: CopyTotal) -> usize {
+/// How many rows references to `total` are, on `points` with the references to input 1 on each.
+fn references_to_references_rows(inputs: &Inputs<'_>, total: ReferenceTotal) -> usize {
     match total.places {
-        0 => inputs.len(0) * inputs.copies(1),
+        0 => inputs.len(0) * inputs.references(1),
         _ => total.place_rows() as usize + total.block_rows as usize,
     }
 }
@@ -890,8 +891,8 @@ fn for_points(
     tasks: &dyn TaskPool,
     points: usize,
     each: usize,
-    rows: &mut [CopyRow],
-    write: impl Fn(usize, &mut [CopyRow]) + Sync,
+    rows: &mut [ReferenceRow],
+    write: impl Fn(usize, &mut [ReferenceRow]) + Sync,
 ) {
     if each == 0 {
         return;
@@ -917,28 +918,28 @@ fn per_point(points: usize, each: usize) -> Vec<u32> {
     (0..=points).map(|point| (point * each) as u32).collect()
 }
 
-/// Copies on every point, all of them together on each.
-fn copies_of_copies<const PLACES: bool>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+/// References on every point, all of them together on each.
+fn references_to_references<const PLACES: bool>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<Pose>(0);
-    let given = inputs.copy_table(1);
+    let given = inputs.reference_table(1);
     let elements = inputs.total(1).elements;
     debug_assert!(PLACES || given.places.is_empty(), "nobody made places");
-    let total = copies_of_copies_total::<PLACES>(inputs);
-    let rows = outputs.alloc_unset::<CopyRow>(0, copies_of_copies_rows(inputs, total));
+    let total = references_to_references_total::<PLACES>(inputs);
+    let rows = outputs.alloc_unset::<ReferenceRow>(0, references_to_references_rows(inputs, total));
     // The rows which follow from the points, and those which stay as they were given.
     let moved = match total.outer {
         0 => total.places,
         outer => outer,
     };
     let (places, rows) = rows.split_at_mut(moved as usize);
-    let of_point = |point: usize, transform: Similarity| CopyRow {
+    let of_point = |point: usize, transform: Similarity| ReferenceRow {
         transform,
         group: 0,
         first: (point as u32).wrapping_mul(elements),
     };
-    // What is on every point: the outermost places given, all given copies, or only the
+    // What is on every point: the outermost places given, all given references, or only the
     // point itself with all of them in its block or in its places.
-    let given_rows = inputs.get::<CopyRow>(1);
+    let given_rows = inputs.get::<ReferenceRow>(1);
     let given_places = match given.outer {
         [] => given.places,
         outer => outer,
@@ -954,8 +955,8 @@ fn copies_of_copies<const PLACES: bool>(inputs: &Inputs<'_>, outputs: &mut Outpu
             (places, Some(given_places))
         }
         _ => {
-            for (row, copy) in rows.iter_mut().zip(given.iter()) {
-                *row = copy;
+            for (row, reference) in rows.iter_mut().zip(given.iter()) {
+                *row = reference;
             }
             (places, None)
         }
@@ -963,7 +964,7 @@ fn copies_of_copies<const PLACES: bool>(inputs: &Inputs<'_>, outputs: &mut Outpu
     Placing::given(inputs).write(
         inputs.tasks(),
         points,
-        each.map_or(1, <[CopyRow]>::len),
+        each.map_or(1, <[ReferenceRow]>::len),
         on_points,
         |point, pose, rows| {
             let place = of_point(point, pose);
@@ -989,15 +990,15 @@ fn given_transform(inputs: &Inputs<'_>) -> Similarity {
     Similarity::new(quat_from_degrees(rotate), scale, translate)
 }
 
-/// A copy of every group of a shape, all of them put the same way.
+/// A reference to every group of a shape, all of them put the same way.
 fn transform(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let transform = given_transform(inputs);
-    let rows: Vec<CopyRow> = inputs
+    let rows: Vec<ReferenceRow> = inputs
         .groups(0)
         .iter()
         .enumerate()
         .scan(0, |first, (group, range)| {
-            let row = CopyRow {
+            let row = ReferenceRow {
                 transform,
                 group: group as u32,
                 first: *first,
@@ -1006,24 +1007,27 @@ fn transform(inputs: &Inputs<'_>, outputs: &mut Outputs) {
             Some(row)
         })
         .collect();
-    outputs.set_total(0, CopyTotal::single(rows.len() as u32, covered(inputs, 0)));
+    outputs.set_total(
+        0,
+        ReferenceTotal::single(rows.len() as u32, covered(inputs, 0)),
+    );
     outputs.set(0, &rows);
 }
 
-/// Copies put further: the transform on top of where they are. Of copies in places only
+/// References put further: the transform on top of where they are. Of references in places only
 /// the outermost of those move.
-fn transform_copies(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+fn transform_references(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let transform = given_transform(inputs);
-    let given = inputs.get::<CopyRow>(0);
-    let table = inputs.copy_table(0);
+    let given = inputs.get::<ReferenceRow>(0);
+    let table = inputs.reference_table(0);
     let moved = match (table.outer, table.places) {
         ([], []) => table.rows,
         ([], places) => places,
         (outer, _) => outer,
     };
-    let rows = outputs.alloc_unset::<CopyRow>(0, given.len());
+    let rows = outputs.alloc_unset::<ReferenceRow>(0, given.len());
     for (row, given) in rows.iter_mut().zip(moved) {
-        *row = CopyRow {
+        *row = ReferenceRow {
             transform: transform.then(&given.transform),
             ..*given
         };
@@ -1032,25 +1036,25 @@ fn transform_copies(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     outputs.set_total(0, inputs.total(0));
 }
 
-/// The shape repeated for every copy, a group each.
+/// The shape repeated for every reference, a group each.
 fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let copies = inputs.copy_table(0);
+    let references = inputs.reference_table(0);
     let shape = inputs.prototype::<P>(0);
     let groups = inputs.prototype_groups(0);
-    let range = |row: &CopyRow| groups.get(row.group as usize).cloned().unwrap_or(0..0);
-    let mut offsets = Vec::with_capacity(copies.len() + 1);
+    let range = |row: &ReferenceRow| groups.get(row.group as usize).cloned().unwrap_or(0..0);
+    let mut offsets = Vec::with_capacity(references.len() + 1);
     offsets.push(0);
-    for row in copies.iter() {
+    for row in references.iter() {
         offsets.push(offsets[offsets.len() - 1] + range(&row).len() as u32);
     }
-    // Every copy is written where it is kept, runs of whole copies with
+    // Every reference is written where it is kept, runs of whole references with
     // about as many elements on each thread.
-    let total = offsets[copies.len()] as usize;
+    let total = offsets[references.len()] as usize;
     let placed = outputs.alloc_unset::<P>(0, total);
     let tasks = inputs.tasks();
     let runs = parallel::balanced(
         &offsets,
-        parallel::chunks(tasks, copies.len(), total, ElementCost::Place),
+        parallel::chunks(tasks, references.len(), total, ElementCost::Place),
     );
     let parts = parallel::cut(
         placed,
@@ -1062,11 +1066,11 @@ fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         parts.into_iter().zip(runs).collect(),
         |(placed, run)| {
             let mut placed = placed.iter_mut();
-            for row in run.map(|copy| copies.copy(copy)) {
+            for row in run.map(|reference| references.reference(reference)) {
                 let place = Placement::of(&row.transform);
-                // The shape first, so that no element is taken past the copy.
-                for (value, copy) in shape[range(&row)].iter().zip(placed.by_ref()) {
-                    *copy = value.placed(&place);
+                // The shape first, so that no element is taken past the reference.
+                for (value, reference) in shape[range(&row)].iter().zip(placed.by_ref()) {
+                    *reference = value.placed(&place);
                 }
             }
         },
@@ -1078,20 +1082,22 @@ struct Ports<S>(PhantomData<S>);
 
 impl<S: Shape> Ports<S> {
     const INSTANCE: &'static [PortDecl] = &INSTANCE.inputs_of::<7>(&[Pose::INFO, S::INFO]);
-    const COPIES_OF_COPIES: &'static [PortDecl] =
-        &INSTANCE.inputs_of::<7>(&[Pose::INFO, S::COPIES]);
-    const INSTANCE_OUT: &'static [PortDecl] =
-        &[PortDecl::of("instances", S::COPIES).grouped().copies_of(1)];
+    const REFERENCES_TO_REFERENCES: &'static [PortDecl] =
+        &INSTANCE.inputs_of::<7>(&[Pose::INFO, S::REFERENCES]);
+    const INSTANCE_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::REFERENCES)
+        .grouped()
+        .references_to(1)];
 
     const TRANSFORM: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::INFO]);
-    const TRANSFORM_COPIES: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::COPIES]);
-    const TRANSFORM_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::COPIES)
+    const TRANSFORM_REFERENCES: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::REFERENCES]);
+    const TRANSFORM_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::REFERENCES)
         .grouped()
-        .copies_of(0)
+        .references_to(0)
         .follows(&[0])];
-    const TRANSFORM_COPIES_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::COPIES)
-        .grouped_like(0)
-        .copies_of(0)];
+    const TRANSFORM_REFERENCES_OUT: &'static [PortDecl] =
+        &[PortDecl::of("instances", S::REFERENCES)
+            .grouped_like(0)
+            .references_to(0)];
 
     const INSTANCE_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: wgsl!(
@@ -1102,34 +1108,34 @@ impl<S: Shape> Ports<S> {
             VARIED_WGSL,
             include_str!("instance/pose.wgsl"),
             "
-fn copy_rows(index: u32) -> CopyRow {
+fn reference_rows(index: u32) -> ReferenceRow {
     let groups = in_shape_groups();
     let point = index / groups;
     let group = index % groups;
     let covered = in_shape_end(groups - 1u) - in_shape_start(0u);
-    return CopyRow(copy_pose(point), group, point * covered + in_shape_start(group) - in_shape_start(0u));
+    return ReferenceRow(reference_pose(point), group, point * covered + in_shape_start(group) - in_shape_start(0u));
 }
 
-fn copy_offsets(point: u32) -> u32 {
+fn reference_offsets(point: u32) -> u32 {
     return point * in_shape_groups();
 }
 "
         ),
         outputs: &[
             GpuOutput {
-                entry: "copy_rows",
+                entry: "reference_rows",
                 len: |inputs| inputs.len(0) * inputs.group_count(1),
                 words: None,
             },
             GpuOutput {
-                entry: "copy_offsets",
+                entry: "reference_offsets",
                 len: |inputs| inputs.len(0) + 1,
                 words: Some(|inputs| per_point(inputs.len(0), inputs.group_count(1))),
             },
             GpuOutput {
                 entry: "",
                 len: |_| 1,
-                words: Some(|inputs| copy_total(inputs).words()),
+                words: Some(|inputs| reference_total(inputs).words()),
             },
         ],
         requires: DeviceCaps::NONE,
@@ -1158,15 +1164,17 @@ fn copy_offsets(point: u32) -> u32 {
         stages: &[],
     }];
 
-    const COPIES_OF_COPIES_GPU: &'static [GpuKernel] = &[Self::copies_of_copies_gpu::<false>()];
-    const COPIES_IN_PLACES_GPU: &'static [GpuKernel] = &[Self::copies_of_copies_gpu::<true>()];
+    const REFERENCES_TO_REFERENCES_GPU: &'static [GpuKernel] =
+        &[Self::references_to_references_gpu::<false>()];
+    const REFERENCES_IN_PLACES_GPU: &'static [GpuKernel] =
+        &[Self::references_to_references_gpu::<true>()];
 
-    /// How many of the examples are kept as a row for each copy whether or not there are
+    /// How many of the examples are kept as a row for each reference whether or not there are
     /// places.
     const WRITTEN_OUT_EXAMPLES: usize = 3;
-    const COPIES_OF_COPIES_EXAMPLES: &'static [fn() -> Vec<Vec<u32>>] = &[
+    const REFERENCES_TO_REFERENCES_EXAMPLES: &'static [fn() -> Vec<Vec<u32>>] = &[
         || {
-            let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
+            let (rows, groups, shape, offsets, total) = references_example::<S>(0);
             vec![
                 words(&example_poses(3)),
                 rows,
@@ -1182,7 +1190,7 @@ fn copy_offsets(point: u32) -> u32 {
             ]
         },
         || {
-            let (rows, groups, shape, offsets, total) = copies_example::<S>(1);
+            let (rows, groups, shape, offsets, total) = references_example::<S>(1);
             vec![
                 words(&example_poses(1)),
                 rows,
@@ -1198,7 +1206,7 @@ fn copy_offsets(point: u32) -> u32 {
             ]
         },
         || {
-            let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
+            let (rows, groups, shape, offsets, total) = references_example::<S>(0);
             vec![
                 words(&example_poses(2)),
                 rows,
@@ -1215,9 +1223,9 @@ fn copy_offsets(point: u32) -> u32 {
         },
         // So many that they are kept as places: rows on points, places on few points,
         // on so many places that those are kept in places, and on so many points that all
-        // copies are the block.
+        // references are the block.
         || {
-            let (rows, shape, offsets, total) = many_copies_example::<S>(0, 300);
+            let (rows, shape, offsets, total) = many_references_example::<S>(0, 300);
             vec![
                 words(&example_poses(300)),
                 rows,
@@ -1233,7 +1241,7 @@ fn copy_offsets(point: u32) -> u32 {
             ]
         },
         || {
-            let (rows, shape, offsets, total) = many_copies_example::<S>(260, 260);
+            let (rows, shape, offsets, total) = many_references_example::<S>(260, 260);
             vec![
                 words(&example_poses(3)),
                 rows,
@@ -1249,7 +1257,7 @@ fn copy_offsets(point: u32) -> u32 {
             ]
         },
         || {
-            let (rows, shape, offsets, total) = many_copies_example::<S>(700, 3);
+            let (rows, shape, offsets, total) = many_references_example::<S>(700, 3);
             vec![
                 words(&example_poses(800)),
                 rows,
@@ -1264,9 +1272,10 @@ fn copy_offsets(point: u32) -> u32 {
                 total,
             ]
         },
-        // Copies which are in outer places already.
+        // References which are in outer places already.
         || {
-            let (rows, shape, offsets, total) = in_outer_places(5, many_copies_example::<S>(6, 7));
+            let (rows, shape, offsets, total) =
+                in_outer_places(5, many_references_example::<S>(6, 7));
             vec![
                 words(&example_poses(4)),
                 rows,
@@ -1282,7 +1291,7 @@ fn copy_offsets(point: u32) -> u32 {
             ]
         },
         || {
-            let (rows, shape, offsets, total) = many_copies_example::<S>(4, 3);
+            let (rows, shape, offsets, total) = many_references_example::<S>(4, 3);
             vec![
                 words(&example_poses(6000)),
                 rows,
@@ -1299,7 +1308,7 @@ fn copy_offsets(point: u32) -> u32 {
         },
     ];
 
-    const fn copies_of_copies_gpu<const PLACES: bool>() -> GpuKernel {
+    const fn references_to_references_gpu<const PLACES: bool>() -> GpuKernel {
         GpuKernel {
         wgsl: wgsl!(
             ROTATE_WGSL,
@@ -1310,23 +1319,23 @@ fn copy_offsets(point: u32) -> u32 {
             include_str!("instance/pose.wgsl"),
             "
 // `row` of what is in `place`.
-fn put(place: CopyRow, row: CopyRow) -> CopyRow {
-    return CopyRow(similarity_then(place.transform, row.transform), row.group, place.first + row.first);
+fn put(place: ReferenceRow, row: ReferenceRow) -> ReferenceRow {
+    return ReferenceRow(similarity_then(place.transform, row.transform), row.group, place.first + row.first);
 }
 
-fn point_place(point: u32) -> CopyRow {
-    return CopyRow(copy_pose(point), 0u, point * in_shape_total());
+fn point_place(point: u32) -> ReferenceRow {
+    return ReferenceRow(reference_pose(point), 0u, point * in_shape_total());
 }
 
-fn copy_rows(index: u32) -> CopyRow {
+fn reference_rows(index: u32) -> ReferenceRow {
     let points = in_points_len();
-    // Of the given copies: how many places there are, those of them which are outer ones,
+    // Of the given references: how many places there are, those of them which are outer ones,
     // and rows of a block.
     let outer = in_shape_outer();
     let places = in_shape_places();
     let block = in_shape_len() - outer - places;
-    // Which of the ways of `copies_of_copies_total` it is follows from how many rows
-    // there are: every copy has one, or the given places are on every point.
+    // Which of the ways of `references_to_references_total` it is follows from how many rows
+    // there are: every reference has one, or the given places are on every point.
     let rows = output_len();
     var each = 0u;
     if (outer != 0u) {
@@ -1344,21 +1353,21 @@ fn copy_rows(index: u32) -> CopyRow {
         // What was behind those stays as it is.
         return in_shape(index - points * each + each);
     }
-    // Or a place for every point, and the block is all given copies.
+    // Or a place for every point, and the block is all given references.
     if (index < points) {
         return point_place(index);
     }
-    let copy = index - points;
+    let reference = index - points;
     // Those are kept as they are if they are in places of their own there. Two places of
     // two rows would be as many either way, and are never kept like that.
     let kept = rows == points + places + block && places + block != places * block;
     if (places == 0u || kept) {
-        return in_shape(copy);
+        return in_shape(reference);
     }
-    return put(in_shape(copy / block), in_shape(places + copy % block));
+    return put(in_shape(reference / block), in_shape(places + reference % block));
 }
 
-fn copy_offsets(point: u32) -> u32 {
+fn reference_offsets(point: u32) -> u32 {
     let places = in_shape_places();
     let outer = in_shape_outer();
     return point * max(outer, 1u) * max(places, 1u) * (in_shape_len() - outer - places);
@@ -1367,29 +1376,29 @@ fn copy_offsets(point: u32) -> u32 {
         ),
         outputs: &[
             GpuOutput {
-                entry: "copy_rows",
-                len: |inputs| copies_of_copies_rows(inputs, copies_of_copies_total::<PLACES>(inputs)),
+                entry: "reference_rows",
+                len: |inputs| references_to_references_rows(inputs, references_to_references_total::<PLACES>(inputs)),
                 words: None,
             },
             GpuOutput {
-                entry: "copy_offsets",
+                entry: "reference_offsets",
                 len: |inputs| inputs.len(0) + 1,
-                words: Some(|inputs| per_point(inputs.len(0), inputs.copies(1))),
+                words: Some(|inputs| per_point(inputs.len(0), inputs.references(1))),
             },
             GpuOutput {
                 entry: "",
                 len: |_| 1,
-                words: Some(|inputs| copies_of_copies_total::<PLACES>(inputs).words()),
+                words: Some(|inputs| references_to_references_total::<PLACES>(inputs).words()),
             },
         ],
         requires: DeviceCaps::NONE,
-        // The total of the copies which are put onto the points.
+        // The total of the references which are put onto the points.
         reads: &[10],
         accepts: None,
         examples: match PLACES {
-                true => Self::COPIES_OF_COPIES_EXAMPLES,
-                // Nobody makes copies in places then, and nobody takes them.
-                false => Self::COPIES_OF_COPIES_EXAMPLES
+                true => Self::REFERENCES_TO_REFERENCES_EXAMPLES,
+                // Nobody makes references in places then, and nobody takes them.
+                false => Self::REFERENCES_TO_REFERENCES_EXAMPLES
                     .split_at(Self::WRITTEN_OUT_EXAMPLES)
                     .0,
             },
@@ -1404,9 +1413,9 @@ fn copy_offsets(point: u32) -> u32 {
             SIMILARITY_WGSL,
             include_str!("instance/given.wgsl"),
             "
-fn transform_rows(group: u32) -> CopyRow {
+fn transform_rows(group: u32) -> ReferenceRow {
     // Where the groups before this one end, together.
-    return CopyRow(transform_given(), group, in_shape_start(group) - in_shape_start(0u));
+    return ReferenceRow(transform_given(), group, in_shape_start(group) - in_shape_start(0u));
 }
 
 fn transform_offsets(group: u32) -> u32 {
@@ -1420,7 +1429,7 @@ fn transform_offsets(group: u32) -> u32 {
                 len: |inputs| inputs.group_count(0),
                 words: None,
             },
-            // A single group of all copies.
+            // A single group of all references.
             GpuOutput {
                 entry: "transform_offsets",
                 len: |_| 0,
@@ -1430,7 +1439,7 @@ fn transform_offsets(group: u32) -> u32 {
                 entry: "",
                 len: |_| 1,
                 words: Some(|inputs| {
-                    CopyTotal::single(inputs.group_count(0) as u32, covered(inputs, 0)).words()
+                    ReferenceTotal::single(inputs.group_count(0) as u32, covered(inputs, 0)).words()
                 }),
             },
         ],
@@ -1462,20 +1471,20 @@ fn transform_offsets(group: u32) -> u32 {
         stages: &[],
     }];
 
-    const TRANSFORM_COPIES_GPU: &'static [GpuKernel] = &[GpuKernel {
+    const TRANSFORM_REFERENCES_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: wgsl!(
             ROTATE_WGSL,
             SIMILARITY_WGSL,
             include_str!("instance/given.wgsl"),
             "
-fn transform_rows(index: u32) -> CopyRow {
+fn transform_rows(index: u32) -> ReferenceRow {
     let row = in_shape(index);
     let outer = in_shape_outer();
     let places = select(outer, in_shape_places(), outer == 0u);
     if (places != 0u && index >= places) {
         return row;
     }
-    return CopyRow(similarity_then(transform_given(), row.transform), row.group, row.first);
+    return ReferenceRow(similarity_then(transform_given(), row.transform), row.group, row.first);
 }
 "
         ),
@@ -1492,12 +1501,12 @@ fn transform_rows(index: u32) -> CopyRow {
             },
         ],
         requires: DeviceCaps::NONE,
-        // The total of the copies which are put further.
+        // The total of the references which are put further.
         reads: &[7],
         accepts: None,
         examples: &[
             || {
-                let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
+                let (rows, groups, shape, offsets, total) = references_example::<S>(0);
                 let (translate, rotate) = (
                     words(&[Vec3::new(-1.0, 0.5, 2.0)]),
                     words(&[Vec3::new(10.0, 200.0, -30.0)]),
@@ -1514,7 +1523,7 @@ fn transform_rows(index: u32) -> CopyRow {
                 ]
             },
             || {
-                let (rows, shape, offsets, total) = many_copies_example::<S>(4, 3);
+                let (rows, shape, offsets, total) = many_references_example::<S>(4, 3);
                 let (translate, rotate) = (
                     words(&[Vec3::new(2.0, 0.0, -1.0)]),
                     words(&[Vec3::new(0.0, 30.0, 0.0)]),
@@ -1532,7 +1541,7 @@ fn transform_rows(index: u32) -> CopyRow {
             },
             || {
                 let (rows, shape, offsets, total) =
-                    in_outer_places(5, many_copies_example::<S>(4, 3));
+                    in_outer_places(5, many_references_example::<S>(4, 3));
                 let (translate, rotate) = (
                     words(&[Vec3::new(2.0, 0.0, -1.0)]),
                     words(&[Vec3::new(0.0, 30.0, 0.0)]),
@@ -1555,13 +1564,13 @@ fn transform_rows(index: u32) -> CopyRow {
 }
 
 impl<P: Placeable> Ports<P> {
-    const REALIZE: &'static [PortDecl] = &[PortDecl::of("instances", P::COPIES)];
+    const REALIZE: &'static [PortDecl] = &[PortDecl::of("instances", P::REFERENCES)];
     const REALIZE_OUT: &'static [PortDecl] =
         &[PortDecl::new::<P>("shapes").grouped().follows(&[0])];
     const REALIZE_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: P::REALIZE_WGSL,
         outputs: &[
-            // As long as all copies together, which the total says without reading
+            // As long as all references together, which the total says without reading
             // their rows.
             GpuOutput {
                 entry: "realize_shapes",
@@ -1570,24 +1579,29 @@ impl<P: Placeable> Ports<P> {
             },
             GpuOutput {
                 entry: "realize_offsets",
-                len: |inputs| inputs.copies(0) + 1,
+                len: |inputs| inputs.references(0) + 1,
                 words: None,
             },
         ],
         requires: DeviceCaps::NONE,
-        // The total of the copies.
+        // The total of the references.
         reads: &[3],
         accepts: None,
         examples: &[
             || {
-                let (rows, _, shape, offsets, total) = copies_example::<P>(0);
+                let (rows, _, shape, offsets, total) = references_example::<P>(0);
                 vec![rows, shape, offsets, total]
             },
             || {
-                let (_, _, shape, offsets, _) = copies_example::<P>(0);
-                vec![Vec::new(), shape, offsets, CopyTotal::default().words()]
+                let (_, _, shape, offsets, _) = references_example::<P>(0);
+                vec![
+                    Vec::new(),
+                    shape,
+                    offsets,
+                    ReferenceTotal::default().words(),
+                ]
             },
-            // A block of rows for each of three points, as Copy on
+            // A block of rows for each of three points, as Instance on
             // Points makes them: the row of an element is found by dividing.
             || {
                 let examples = P::examples();
@@ -1597,9 +1611,9 @@ impl<P: Placeable> Ports<P> {
                     .iter()
                     .map(|range| range.len() as u32)
                     .sum();
-                let rows: Vec<CopyRow> = (0..3u32)
+                let rows: Vec<ReferenceRow> = (0..3u32)
                     .flat_map(|point| {
-                        block.iter().map(move |row| CopyRow {
+                        block.iter().map(move |row| ReferenceRow {
                             first: point * elements + row.first,
                             transform: Similarity {
                                 offset: Vec3::new(point as f32 * 2.0, 0.0, 0.0),
@@ -1609,20 +1623,20 @@ impl<P: Placeable> Ports<P> {
                         })
                     })
                     .collect();
-                let total = CopyTotal::repeated(
+                let total = ReferenceTotal::repeated(
                     3,
-                    CopyTotal::single(block.len() as u32, elements),
+                    ReferenceTotal::single(block.len() as u32, elements),
                     block.len() as u32,
                 );
                 vec![words(&rows), words(shape), offsets.clone(), total.words()]
             },
             || {
-                let (rows, shape, offsets, total) = many_copies_example::<P>(4, 3);
+                let (rows, shape, offsets, total) = many_references_example::<P>(4, 3);
                 vec![rows, shape, offsets, total]
             },
             || {
                 let (rows, shape, offsets, total) =
-                    in_outer_places(5, many_copies_example::<P>(4, 3));
+                    in_outer_places(5, many_references_example::<P>(4, 3));
                 vec![rows, shape, offsets, total]
             },
         ],
@@ -1632,7 +1646,7 @@ impl<P: Placeable> Ports<P> {
 }
 
 /// Makes `S` something which can be placed: by [`INSTANCE`] and
-/// [`TRANSFORM`], given itself or copies of it.
+/// [`TRANSFORM`], given itself or references to it.
 pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
     let variants = [
         (
@@ -1647,17 +1661,17 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
         ),
         (
             &INSTANCE,
-            S::COPIES.name,
-            Ports::<S>::COPIES_OF_COPIES,
+            S::REFERENCES.name,
+            Ports::<S>::REFERENCES_TO_REFERENCES,
             Ports::<S>::INSTANCE_OUT,
             match registry.has_places() {
-                true => copies_of_copies::<true>,
-                false => copies_of_copies::<false>,
+                true => references_to_references::<true>,
+                false => references_to_references::<false>,
             },
             instance_bounds,
             match registry.has_places() {
-                true => Ports::<S>::COPIES_IN_PLACES_GPU,
-                false => Ports::<S>::COPIES_OF_COPIES_GPU,
+                true => Ports::<S>::REFERENCES_IN_PLACES_GPU,
+                false => Ports::<S>::REFERENCES_TO_REFERENCES_GPU,
             },
             4,
         ),
@@ -1673,12 +1687,12 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
         ),
         (
             &TRANSFORM,
-            S::COPIES.name,
-            Ports::<S>::TRANSFORM_COPIES,
-            Ports::<S>::TRANSFORM_COPIES_OUT,
-            transform_copies,
+            S::REFERENCES.name,
+            Ports::<S>::TRANSFORM_REFERENCES,
+            Ports::<S>::TRANSFORM_REFERENCES_OUT,
+            transform_references,
             transform_bounds,
-            Ports::<S>::TRANSFORM_COPIES_GPU,
+            Ports::<S>::TRANSFORM_REFERENCES_GPU,
             3,
         ),
     ];
@@ -1694,20 +1708,20 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
         });
         registry.register_variant(generic, node);
     }
-    // Copies are drawn like the shape, each where it is.
+    // References are drawn like the shape, each where it is.
     if let Some(drawable) = registry.drawable(&S::INFO).copied() {
         registry.register_drawable(Drawable {
-            ty: S::COPIES,
+            ty: S::REFERENCES,
             ..drawable
         });
     }
 }
 
-/// Makes `P` something which can be placed, and its copies something
+/// Makes `P` something which can be placed, and its references something
 /// which can be copied back into it.
 pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
     register_shape::<P>(registry);
-    let node = variant(&REALIZE, P::COPIES.name, |id| NodeDef {
+    let node = variant(&REALIZE, P::REFERENCES.name, |id| NodeDef {
         id,
         inputs: Ports::<P>::REALIZE,
         outputs: Ports::<P>::REALIZE_OUT,
@@ -1729,18 +1743,18 @@ pub fn register(registry: &mut NodeRegistry) {
     registry.hide(REALIZE.id);
 }
 
-/// What people see of the copies of every shape.
+/// What people see of the references to every shape.
 #[cfg(feature = "meta")]
 pub fn describe(meta: &mut crate::meta::MetaRegistry) {
     use crate::Described;
     fn of<S: Shape + Described>(meta: &mut crate::meta::MetaRegistry) {
         meta.add_type(crate::meta::TypeMeta {
-            name: S::COPIES.name,
-            label: S::COPIES_LABEL,
+            name: S::REFERENCES.name,
+            label: S::REFERENCES_LABEL,
             kind: S::META.kind,
             note: "",
             many: false,
-            doc: "Copies of a shape put somewhere, which refer to the shape instead of \
+            doc: "References to a shape put somewhere, which refer to the shape instead of \
                   copying it: a table of where each one goes. They are drawn as they \
                   are, and copied only where something needs the shapes themselves.",
         });
@@ -1820,26 +1834,30 @@ mod tests {
         }
     }
 
-    /// Every copy of a variation is somewhere between the smallest and the
+    /// Every reference to a variation is somewhere between the smallest and the
     /// largest size, stands as upright as before, and they are all
-    /// different. The first copies do not change when more come.
+    /// different. The first references do not change when more come.
     #[test]
-    fn copies_vary_within_what_is_asked_for() {
+    fn references_vary_within_what_is_asked_for() {
         let varied = Variation {
             scale: 0.25,
             turn: 60.0,
             seed: 3,
         };
         let placed = Similarity::new(Quat::from_rotation_y(0.4), 2.0, Vec3::ONE);
-        let copies: Vec<_> = (0..200)
+        let references: Vec<_> = (0..200)
             .map(|index| varied.stored(placed, Align::Upright, index))
             .collect();
         let mut turns: Vec<f32> = Vec::new();
-        for copy in &copies {
-            assert!((1.5..=2.0).contains(&copy.scale), "{}", copy.scale);
-            assert_eq!(copy.offset, placed.offset);
-            assert!((copy.rotation() * Vec3::Y).distance(Vec3::Y) < 1e-5);
-            let heading = placed.rotation().inverse() * copy.rotation() * Vec3::X;
+        for reference in &references {
+            assert!(
+                (1.5..=2.0).contains(&reference.scale),
+                "{}",
+                reference.scale
+            );
+            assert_eq!(reference.offset, placed.offset);
+            assert!((reference.rotation() * Vec3::Y).distance(Vec3::Y) < 1e-5);
+            let heading = placed.rotation().inverse() * reference.rotation() * Vec3::X;
             turns.push((-heading.z).atan2(heading.x).to_degrees());
         }
         let (least, most) = turns
@@ -1852,7 +1870,7 @@ mod tests {
         assert!(turns.len() > 190, "{} different turns", turns.len());
 
         let other = Variation { seed: 4, ..varied };
-        assert_ne!(other.stored(placed, Align::Upright, 0), copies[0]);
+        assert_ne!(other.stored(placed, Align::Upright, 0), references[0]);
         let still = Variation {
             scale: 0.0,
             turn: 0.0,
@@ -1864,7 +1882,7 @@ mod tests {
     /// The rotation of a pose takes x, y and z to its normal, binormal and
     /// tangent, whichever way it is turned.
     #[test]
-    fn copies_can_stand_upright_or_keep_their_turn() {
+    fn references_can_stand_upright_or_keep_their_turn() {
         let pose = |tangent: Vec3| {
             let tangent = tangent.normalize();
             // Any normal across the tangent: upright ignores it.
@@ -1940,9 +1958,9 @@ mod tests {
         }
     }
 
-    /// Curves along a curve: a copy of every group of the shape per
+    /// Curves along a curve: a reference to every group of the shape per
     /// pose, which refer to the shape instead of copying it. Realized,
-    /// they are the copies.
+    /// they are the references.
     #[test]
     fn every_point_gets_every_group_of_the_shape() {
         let registry = registry();
@@ -1961,9 +1979,9 @@ mod tests {
             crate::with_defaults(&mut b, &registry, &INSTANCE, &[poses, shape_slot, scale])
                 .unwrap()[0];
         assert_eq!(b.slot(placed).prototype.unwrap().elements, shape_slot);
-        let copies = b.generic(&registry, &REALIZE, &[placed]).unwrap()[0];
+        let references = b.generic(&registry, &REALIZE, &[placed]).unwrap()[0];
         b.output("instances", placed);
-        b.output("copies", copies);
+        b.output("references", references);
         b.output("frames", poses);
 
         let mut engine = Engine::default();
@@ -1976,7 +1994,7 @@ mod tests {
         engine.evaluate([&mut instance]);
 
         let rows = engine
-            .read::<CopyRow>(&instance, "instances")
+            .read::<ReferenceRow>(&instance, "instances")
             .unwrap()
             .to_vec();
         assert_eq!(rows.len(), 4 * 2);
@@ -1987,7 +2005,7 @@ mod tests {
         let (elements, _) = engine.prototype_keys(&instance, "instances").unwrap();
         assert_eq!(
             engine
-                .read::<CurveSegment>(&instance, "copies")
+                .read::<CurveSegment>(&instance, "references")
                 .unwrap()
                 .len(),
             4 * shape.len()
@@ -2000,8 +2018,10 @@ mod tests {
         );
 
         let poses = engine.read::<Pose>(&instance, "frames").unwrap().to_vec();
-        let copies = engine.read::<CurveSegment>(&instance, "copies").unwrap();
-        let groups = engine.groups(&instance, "copies").unwrap();
+        let references = engine
+            .read::<CurveSegment>(&instance, "references")
+            .unwrap();
+        let groups = engine.groups(&instance, "references").unwrap();
         let per = shape.len() as u32;
         let first = shape_offsets[1];
         assert_eq!(
@@ -2019,15 +2039,15 @@ mod tests {
             ]
         );
         let place = Placement::onto(&poses[2], 0.5);
-        for (segment, copy) in shape.iter().zip(&copies[2 * shape.len()..]) {
+        for (segment, reference) in shape.iter().zip(&references[2 * shape.len()..]) {
             let expected = Placeable::placed(segment, &place);
             for u in [0.0, 0.5, 1.0] {
-                assert!(copy.evaluate(u).0.distance(expected.evaluate(u).0) < 1e-4);
+                assert!(reference.evaluate(u).0.distance(expected.evaluate(u).0) < 1e-4);
             }
         }
     }
 
-    /// Transforms of copies come on top of where they are, and the
+    /// Transforms of references come on top of where they are, and the
     /// shape stays where it was referred to.
     #[test]
     fn transforms_add_up() {
@@ -2048,16 +2068,18 @@ mod tests {
         // Circles can not be copied anywhere, they have no place of their own.
         // But the curves of them can.
         assert!(b.generic(&registry, &REALIZE, &[twice]).is_err());
-        let (conversion, to) = registry.conversion(&Circle::COPIES, |_| true).unwrap();
+        let (conversion, to) = registry.conversion(&Circle::REFERENCES, |_| true).unwrap();
         assert_eq!((conversion.id, to), (TO_CURVE.id, CurveSegment::INFO));
-        let (conversion, to) = registry.conversion(&TubePatch::COPIES, |_| true).unwrap();
+        let (conversion, to) = registry
+            .conversion(&TubePatch::REFERENCES, |_| true)
+            .unwrap();
         assert_eq!((conversion.id, to), (REALIZE.id, TubePatch::INFO));
 
         let mut engine = Engine::default();
         let id = engine.add_program(b.finish());
         let mut instance = engine.instantiate(id);
         engine.evaluate([&mut instance]);
-        let row = engine.read::<CopyRow>(&instance, "twice").unwrap()[0];
+        let row = engine.read::<ReferenceRow>(&instance, "twice").unwrap()[0];
         let point = row.transform.point(Vec3::X);
         assert!((row.transform.scale - 4.0).abs() < 1e-6);
         let expected = Similarity::new(quat_from_degrees(Vec3::new(0.0, 0.0, 90.0)), 2.0, Vec3::X);

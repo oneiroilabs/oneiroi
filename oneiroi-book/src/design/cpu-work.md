@@ -71,4 +71,4 @@ look again if Linux or the Steam Deck becomes a target.
 | A store aligned to 16 bytes, padded `Vec3` | See above |
 | Pinning the work to one core | Running on the calling thread keeps the data in its cache just as well, and leaves scheduling to the host |
 | The global pool of rayon | It competes with the host. With all cores busy, and called from a thread outside of it, a fence of 10000 pickets took 37 ms instead of 4 |
-| Splitting by the number of items | Rows of copies are so cheap that threads made them almost three times slower (77 against 210 µs) |
+| Splitting by the number of items | Rows of references are so cheap that threads made them almost three times slower (77 against 210 µs) |

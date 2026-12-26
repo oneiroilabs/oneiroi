@@ -26,7 +26,7 @@ const MAX_PATCHES: u32 = 1 << 18;
 
 /// Which instances are drawn together this frame, and which on their own.
 #[derive(Default)]
-pub struct Copies {
+pub struct References {
     pub draw_groups: Vec<DrawGroup>,
     /// The instances drawn on their own.
     pub alone: Vec<usize>,
@@ -43,7 +43,7 @@ pub struct Copies {
 /// Instances which look alike to the same cameras and lights.
 pub struct DrawGroup {
     of: Range<usize>,
-    /// Whether the values which are no copies themselves are drawn at once. If
+    /// Whether the values which are no references themselves are drawn at once. If
     /// not, that would save no view, and they have no members.
     pub together: bool,
     /// Another view for each.
@@ -71,7 +71,7 @@ pub struct Member {
 
 const PLACE_WORDS: usize = size_of::<Place>() / 4;
 
-impl Copies {
+impl References {
     /// Sorts `instances` into those drawn together and those on their own.
     pub fn find(&mut self, instances: &[Placement], bakes: &Bakes) {
         self.draw_groups.clear();
@@ -113,16 +113,16 @@ impl Copies {
             let most = (MAX_PATCHES / room.max(1)) as usize;
             // Each material is a view of its own when drawn together.
             let plain = members(run[0]).iter();
-            let plain = plain.filter(|member| !member.value.is_copies()).count();
-            let copies = members(run[0]).len() - plain;
+            let plain = plain.filter(|member| !member.value.is_references()).count();
+            let references = members(run[0]).len() - plain;
             for run in run.chunks(most.max(1)) {
                 let views = run
                     .iter()
                     .map(|&at| instances[at].drawn.plain_views().count());
                 let together = plain < views.sum();
-                // Copies have shaders for this only: there is no use in having
+                // References have shaders for this only: there is no use in having
                 // them twice.
-                if !together && copies == 0 {
+                if !together && references == 0 {
                     self.alone.extend(run);
                     continue;
                 }
@@ -160,7 +160,7 @@ impl Copies {
                 .iter()
                 .flat_map(|likeness| &likeness.members);
             for (at, first) in first.enumerate() {
-                if !group.together && !first.value.is_copies() {
+                if !group.together && !first.value.is_references() {
                     continue;
                 }
                 let likenesses = shown.iter().filter_map(|drawn| drawn.likeness.as_ref());
@@ -203,7 +203,7 @@ impl Copies {
     }
 
     /// What `member` is drawn from for the instances of its group in `run`, after
-    /// [`Copies::upload`]. `own_values` and `images` are those of the member, or none for a
+    /// [`References::upload`]. `own_values` and `images` are those of the member, or none for a
     /// run of one value.
     pub fn source<'a>(
         &'a self,

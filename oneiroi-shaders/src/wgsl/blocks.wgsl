@@ -1,36 +1,36 @@
-// Copies which are places of a block, whatever they are of: whole sections of a block are
-// looked at first, and then only as many copies as there is room for. A section has up to
+// References which are places of a block, whatever they are of: whole sections of a block are
+// looked at first, and then only as many references as there is room for. A section has up to
 // a few thousand rows, and a section in one of the places is a unit.
 //
 // 1. `cs_units` finds the units which can be seen and counts them by how large their
-//    copies are. Of places which are in places themselves `cs_outer` and `cs_open` do.
-// 2. `cs_fit` finds from which size on copies are thinned out so that the rest fits.
-// 3. `cs_spread` cuts each unit into packets of 64 copies. Of near ones those are
-//    clusters. Of far ones they are the first copies in the order they are thinned out
+//    references are. Of places which are in places themselves `cs_outer` and `cs_open` do.
+// 2. `cs_fit` finds from which size on references are thinned out so that the rest fits.
+// 3. `cs_spread` cuts each unit into packets of 64 references. Of near ones those are
+//    clusters. Of far ones they are the first references in the order they are thinned out
 //    in, so the others are never read. Where only a few are left, they are listed one by
 //    one, or most threads of a workgroup would have none.
-// 4. `cs_copies` culls the copies of each packet, and 64 at a time those which are listed.
+// 4. `cs_references` culls the references to each packet, and 64 at a time those which are listed.
 
 // What the culling keeps between its steps.
 struct Work {
-    // From how many pixels on copies are thinned out, and to which part at least.
+    // From how many pixels on references are thinned out, and to which part at least.
     thin_pixels: f32,
     thin_least: f32,
-    // How many units are seen, how many packets and copies they are.
+    // How many units are seen, how many packets and references they are.
     units: atomic<u32>,
     packets: atomic<u32>,
-    copies: atomic<u32>,
+    references: atomic<u32>,
     loose: atomic<u32>,
-    // How many workgroups `cs_copies` needs for both.
+    // How many workgroups `cs_references` needs for both.
     workgroups: atomic<u32>,
     // Of places in places: how many times up to 64 units are looked at, how many units
     // those are, and how many got a row for the view.
     outer_seen: atomic<u32>,
     outer_units: atomic<u32>,
     opened: atomic<u32>,
-    // How many units have copies of each size, see `bin_of`.
+    // How many units have references to each size, see `bin_of`.
     bins: array<atomic<u32>, BINS>,
-    // Two words for each copy without a packet, `args.room` of them, then two for each unit,
+    // Two words for each reference without a packet, `args.room` of them, then two for each unit,
     // `args.units` of them, then three for each packet, and last what `cs_outer` found.
     list: array<u32>,
 }
@@ -38,17 +38,17 @@ struct Work {
 // What stands for a unit which there is no room for.
 const NO_ENTRY: u32 = 0xffffffffu;
 
-// Of a packet which is made of the first copies in the order of `ranks`.
+// Of a packet which is made of the first references in the order of `ranks`.
 const FAR: u32 = 0x80000000u;
 
-// Up to so many copies which would be a packet of their own are listed instead.
+// Up to so many references which would be a packet of their own are listed instead.
 const MOST_LOOSE: u32 = 16u;
 
-// Copies may be thinned out to this part of them where there is no room for more. Less than
+// References may be thinned out to this part of them where there is no room for more. Less than
 // one of a unit is one of some units, see `offset_of`.
 const LEAST_OF_ALL: f32 = 1.0 / 1048576.0;
 
-// So many pixels across are at least those which stay of far copies. With `THIN_LEAST` of
+// So many pixels across are at least those which stay of far references. With `THIN_LEAST` of
 // them alone they would get smaller again, and all of a city be gone from one step to the
 // next while it still covers much of the picture.
 const LEAST_DRAWN: f32 = 1.5;
@@ -86,7 +86,7 @@ fn bin_of(pixels: f32) -> u32 {
     return u32(clamp(floor(log2(max(pixels, 1e-9)) * 4.0) + 44.0, 0.0, f32(BINS - 1u)));
 }
 
-// How large the largest copies of a bin are.
+// How large the largest references to a bin are.
 fn bin_pixels(bin: u32) -> f32 {
     return exp2((f32(bin) - 43.0) * 0.25);
 }
@@ -117,7 +117,7 @@ var<workgroup> wanted: array<f32, 64>;
 // How many steps are left behind the first one that fits.
 var<workgroup> left: atomic<u32>;
 
-// What the threads of `cs_fit` try, from the most copies to the fewest. First far copies
+// What the threads of `cs_fit` try, from the most references to the fewest. First far references
 // are thinned out further than to `THIN_LEAST`: those are far smaller than `thin_pixels`,
 // and only drawn as large as that then. Only after that near ones are thinned out as well,
 // where each one says more.
@@ -135,9 +135,9 @@ fn part_of(pixels: f32, step: f32) -> f32 {
     return min(thin_part_of(pixels, pixels_of(step), least_for(pixels, least_of(step))), 1.0);
 }
 
-// How many copies are drawn at most with `step`. As long as only small ones are thinned
+// How many references are drawn at most with `step`. As long as only small ones are thinned
 // out, half of the room is enough: more of those can't be told apart, but each takes time.
-// More is for views in which larger copies would be missing, and all of it from where those
+// More is for views in which larger references would be missing, and all of it from where those
 // of twice `thin_pixels` would be, `STEPS_NEAR` steps on.
 const STEPS_NEAR: f32 = 6.0;
 
@@ -199,22 +199,22 @@ fn cs_spread(
         part = min(thin_part(pixels), 1.0);
     }
     let staying = ceil(part * f32(args.sections.rows) - offset_of(unit));
-    let copies = min(u32(max(staying, 0.0)), args.sections.rows);
-    if (copies == 0u) {
+    let references = min(u32(max(staying, 0.0)), args.sections.rows);
+    if (references == 0u) {
         return;
     }
     // What does not fit even so is left out: never more than the lists have room for.
-    if (atomicAdd(&work.copies, copies) + copies > args.room) {
+    if (atomicAdd(&work.references, references) + references > args.room) {
         return;
     }
-    let clusters_each = args.sections.rows / CLUSTER_COPIES;
-    var count = min((copies + CLUSTER_COPIES - 1u) / CLUSTER_COPIES, clusters_each);
+    let clusters_each = args.sections.rows / CLUSTER_REFERENCES;
+    var count = min((references + CLUSTER_REFERENCES - 1u) / CLUSTER_REFERENCES, clusters_each);
     let turn = turn_of(unit);
     let known_by = unit_entry(unit);
     if (known_by == NO_ENTRY) {
         return;
     }
-    var loose = copies % CLUSTER_COPIES;
+    var loose = references % CLUSTER_REFERENCES;
     if (loose > MOST_LOOSE || (count == clusters_each && count > 1u)) {
         loose = 0u;
     }
@@ -225,7 +225,7 @@ fn cs_spread(
         let first = atomicAdd(&work.loose, loose);
         for (var i = 0u; i < loose; i++) {
             work.list[(first + i) * 2u] = known_by;
-            work.list[(first + i) * 2u + 1u] = count * CLUSTER_COPIES + i;
+            work.list[(first + i) * 2u + 1u] = count * CLUSTER_REFERENCES + i;
         }
         // Those which this unit is the first to need: all units together ask for as many
         // as all of theirs take.
@@ -240,7 +240,7 @@ fn cs_spread(
     }
     let first = atomicAdd(&work.packets, count);
     for (var packet = 0u; packet < count; packet++) {
-        let start = packet * CLUSTER_COPIES;
+        let start = packet * CLUSTER_REFERENCES;
         // The rank of the first row of a near packet, the row of the first rank of a far
         // one: from there on, each of the others is a step further.
         var base = in_section(in_section(start * args.sections.step) + turn);
@@ -254,7 +254,7 @@ fn cs_spread(
     }
 }
 
-// Which copies of a unit stay follows from their rank, `(row * step + turn) % section`: that
+// Which references to a unit stay follows from their rank, `(row * step + turn) % section`: that
 // goes over every rank once and leaves out evenly, and each unit starts somewhere else.
 // The other way around it is `(rank - turn) * step_back % section`.
 //
@@ -271,7 +271,7 @@ fn row_of(rank: u32, turn: u32) -> u32 {
 
 // How the rows of the cluster which `row` is in are mixed.
 fn mixing(unit: u32, row: u32) -> u32 {
-    return pcg(unit ^ (row / CLUSTER_COPIES * 0x9e3779b9u));
+    return pcg(unit ^ (row / CLUSTER_REFERENCES * 0x9e3779b9u));
 }
 
 // Where `row` ends up in its cluster: every one somewhere else.
@@ -295,13 +295,13 @@ fn unmixed(row: u32, mixing: u32) -> u32 {
 }
 
 // How far rank 0 of a unit is from staying always, against the next rank: so where less
-// than one copy of each unit stays on average, as many units have one as it takes.
+// than one reference to each unit stays on average, as many units have one as it takes.
 fn offset_of(unit: u32) -> f32 {
     return (f32(pcg(unit) >> 8u) + 0.5) / 16777216.0;
 }
 
 @compute @workgroup_size(64)
-fn cs_copies(
+fn cs_references(
     @builtin(workgroup_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {
@@ -310,8 +310,8 @@ fn cs_copies(
     if (workgroup >= packets) {
         // In the same dispatch as the packets: a second one would wait for the first, as
         // both write to the same lists.
-        let copy = loose_copy((workgroup - packets) * 64u + lane);
-        put_copy(lane, copy.unit, copy.ranked, 3e38);
+        let reference = loose_reference((workgroup - packets) * 64u + lane);
+        put_reference(lane, reference.unit, reference.ranked, 3e38);
         return;
     }
     let at = packet_at(workgroup);
@@ -321,40 +321,40 @@ fn cs_copies(
     let base = work.list[at + 2u];
     var most = 3e38;
     if (!far) {
-        let cluster = clusters[unit.section * (args.sections.rows / CLUSTER_COPIES) + which];
+        let cluster = clusters[unit.section * (args.sections.rows / CLUSTER_REFERENCES) + which];
         let seen = cluster_seen(cluster_at(cluster, unit.place));
         if (!seen.any) {
             return;
         }
         most = seen.pixels;
     }
-    let here = which * CLUSTER_COPIES + lane;
-    var copy = Ranked(here, 0u);
+    let here = which * CLUSTER_REFERENCES + lane;
+    var reference = Ranked(here, 0u);
     if (far) {
         let row = in_section(base + lane * args.sections.step_back);
-        copy = Ranked(mixed(row, mixing(unit.unit, row)), here);
+        reference = Ranked(mixed(row, mixing(unit.unit, row)), here);
     } else {
         let row = unmixed(lane, mixing(unit.unit, here));
-        copy.rank = in_section(base + row * args.sections.step);
+        reference.rank = in_section(base + row * args.sections.step);
     }
-    put_copy(lane, unit, copy, most);
+    put_reference(lane, unit, reference, most);
 }
 
-struct LooseCopy {
+struct LooseReference {
     unit: Unit,
     ranked: Ranked,
 }
 
 // The one which is listed at `at`, beyond every block if there is none.
-fn loose_copy(at: u32) -> LooseCopy {
+fn loose_reference(at: u32) -> LooseReference {
     if (at >= atomicLoad(&work.loose)) {
         let none = Unit(0u, 0u, 0u, Similarity(vec4<f32>(0.0), vec3<f32>(0.0), 0.0));
-        return LooseCopy(none, Ranked(NO_ROW, 0u));
+        return LooseReference(none, Ranked(NO_ROW, 0u));
     }
     let unit = unit_of(work.list[at * 2u]);
     let rank = work.list[at * 2u + 1u];
     let row = row_of(rank, turn_of(unit.unit));
-    return LooseCopy(unit, Ranked(mixed(row, mixing(unit.unit, row)), rank));
+    return LooseReference(unit, Ranked(mixed(row, mixing(unit.unit, row)), rank));
 }
 
 // A row of a section, and when it is left out.
@@ -366,12 +366,12 @@ struct Ranked {
 const NO_ROW: u32 = 0x40000000u;
 
 // Every thread of a workgroup has to call it, once.
-fn put_copy(lane: u32, unit: Unit, copy: Ranked, most: f32) {
-    let rank = (f32(copy.rank) + offset_of(unit.unit)) * args.sections.share;
-    let row = unit.section * args.sections.rows + copy.row;
+fn put_reference(lane: u32, unit: Unit, reference: Ranked, most: f32) {
+    let rank = (f32(reference.rank) + offset_of(unit.unit)) * args.sections.share;
+    let row = unit.section * args.sections.rows + reference.row;
     var found = Visible(NOT_VISIBLE, 0.0);
     if (row < args.rows && !thinned_out(rank, most)) {
-        found = copy_seen(unit.place, row, rank);
+        found = reference_seen(unit.place, row, rank);
     }
     let taken = visible_take(lane, found.list, 1u);
     if (found.list != NOT_VISIBLE) {
@@ -379,14 +379,14 @@ fn put_copy(lane: u32, unit: Unit, copy: Ranked, most: f32) {
     }
 }
 
-fn copy_seen(place: Similarity, index: u32, rank: f32) -> Visible {
+fn reference_seen(place: Similarity, index: u32, rank: f32) -> Visible {
     let row = row_at(args.rows_offset + index * ROW_WORDS);
     let sphere = spheres[row.group];
     if (sphere.w < 0.0) {
         // An empty group: there is nothing to draw.
         return Visible(NOT_VISIBLE, 0.0);
     }
-    let around = copy_sphere(place, sphere_within(row.transform, sphere));
+    let around = reference_sphere(place, sphere_within(row.transform, sphere));
     return visible_of(around.xyz, around.w, abs(place.scale * row.transform.scale), rank);
 }
 

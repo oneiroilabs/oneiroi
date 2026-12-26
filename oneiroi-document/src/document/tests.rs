@@ -456,7 +456,7 @@ fn an_input_to_pick_from_offers_its_choices() {
 }
 
 #[test]
-fn links_say_where_copies_become_shapes() {
+fn links_say_where_references_become_shapes() {
     let mut document = Document::example();
     assert!(document.open("meadow"));
     let node = |document: &Document, id: &str, nth: usize| {
@@ -1074,7 +1074,7 @@ fn with_nodes<const N: usize>(ids: [&str; N]) -> (Document, [NodeId; N]) {
 
 #[test]
 fn a_gizmo_is_shown_where_the_nodes_after_it_put_the_shape() {
-    let (mut document, [circle, moved, turned, points, copies]) = with_nodes([
+    let (mut document, [circle, moved, turned, points, references]) = with_nodes([
         "curve.circle",
         "curve.translate",
         "instance.transform",
@@ -1083,14 +1083,14 @@ fn a_gizmo_is_shown_where_the_nodes_after_it_put_the_shape() {
     ]);
     assert!(document.connect(circle, "circle", moved, "segments"));
     assert!(document.connect(moved, "segments", turned, "shape"));
-    assert!(document.connect(turned, "instances", copies, "shape"));
-    assert!(document.connect(points, "points", copies, "points"));
+    assert!(document.connect(turned, "instances", references, "shape"));
+    assert!(document.connect(points, "points", references, "points"));
     assert!(document.set_input(moved, "offset", "0, 0, 3"));
     assert!(document.set_input(turned, "rotate", "0, 90, 0"));
     assert!(document.set_input(turned, "scale", "2"));
     assert!(document.set_input(points, "from", "5, 0, 0"));
     assert!(document.set_input(points, "to", "50, 0, 0"));
-    assert!(document.choose(copies, "align", "position"));
+    assert!(document.choose(references, "align", "position"));
 
     let at = |document: &Document, node, point| document.placement(node).point(point);
     let near = |a: Vec3, b: Vec3| assert!(a.distance(b) < 1e-4, "{a} is not {b}");
@@ -1101,7 +1101,7 @@ fn a_gizmo_is_shown_where_the_nodes_after_it_put_the_shape() {
     // The last one puts the others, and is not put anywhere itself.
     near(at(&document, turned, Vec3::X), Vec3::new(6.0, 0.0, 0.0));
     near(at(&document, points, Vec3::X), Vec3::X);
-    near(at(&document, copies, Vec3::X), Vec3::X);
+    near(at(&document, references, Vec3::X), Vec3::X);
 
     // What is shown before all of it is not put anywhere either.
     document.set_display(Some(moved));

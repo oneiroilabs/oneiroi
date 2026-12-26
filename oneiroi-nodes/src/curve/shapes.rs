@@ -11,7 +11,7 @@ use oneiroi_core::{
         DeviceCaps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
-    types::{CopyTotal, DataType},
+    types::{DataType, ReferenceTotal},
     wgsl,
     wgsl::{ROTATE_WGSL, SIMILARITY_WGSL},
 };
@@ -20,7 +20,7 @@ use super::nurbs::{CurveSegment, extract_segments, polyline_edges, polyline_segm
 use crate::{
     bounds,
     generic::variant,
-    instance::{Placement, Shape, copies_example, many_copies_example},
+    instance::{Placement, Shape, many_references_example, references_example},
     primitive::{Circle, Rectangle},
 };
 
@@ -222,7 +222,7 @@ const QUARTERS: usize = 4;
 static PLACED_CIRCLES: NodeDef = NodeDef {
     id: "curve.to_curve<instances<circle>>",
     version: 2,
-    inputs: &[PortDecl::of("shape", Circle::COPIES)],
+    inputs: &[PortDecl::of("shape", Circle::REFERENCES)],
     outputs: &[PortDecl::new::<CurveSegment>("curve")
         .grouped()
         .follows(&[0])],
@@ -255,20 +255,25 @@ static PLACED_CIRCLES: NodeDef = NodeDef {
             },
         ],
         requires: DeviceCaps::NONE,
-        // The total of the copies.
+        // The total of the references.
         reads: &[3],
         accepts: None,
         examples: &[
             || {
-                let (rows, _, shape, offsets, total) = copies_example::<Circle>(0);
+                let (rows, _, shape, offsets, total) = references_example::<Circle>(0);
                 vec![rows, shape, offsets, total]
             },
             || {
-                let (_, _, shape, offsets, _) = copies_example::<Circle>(0);
-                vec![Vec::new(), shape, offsets, CopyTotal::default().words()]
+                let (_, _, shape, offsets, _) = references_example::<Circle>(0);
+                vec![
+                    Vec::new(),
+                    shape,
+                    offsets,
+                    ReferenceTotal::default().words(),
+                ]
             },
             || {
-                let (rows, shape, offsets, total) = many_copies_example::<Circle>(4, 3);
+                let (rows, shape, offsets, total) = many_references_example::<Circle>(4, 3);
                 vec![rows, shape, offsets, total]
             },
         ],
@@ -283,7 +288,7 @@ fn placed_circles(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let circles = inputs.prototype::<Circle>(0);
     let groups = inputs.prototype_groups(0);
     let unit = Circle::new(1.0).curve();
-    let (segments, offsets) = curves(inputs.copy_table(0).iter().flat_map(|row| {
+    let (segments, offsets) = curves(inputs.reference_table(0).iter().flat_map(|row| {
         let place = Placement::of(&row.transform);
         let group = groups.get(row.group as usize).cloned().unwrap_or(0..0);
         let unit = &unit;

@@ -1,4 +1,4 @@
-// How a copy differs from the others, out of `hash`, which only it has: the
+// How a reference differs from the others, out of `hash`, which only it has: the
 // same as `Variation` of oneiroi-nodes. Needs `pcg.wgsl`, `similarity.wgsl`
 // and the words of `Align`.
 fn varied_unit(hash: u32, salt: u32) -> f32 {
@@ -11,7 +11,7 @@ fn varied_scale(scale: f32, random_scale: f32, hash: u32) -> f32 {
 }
 
 // Turned by up to `random_turn` degrees either way about what points up of
-// the copy.
+// the reference.
 fn varied_rotation(rotation: vec4<f32>, align: u32, random_turn: f32, hash: u32) -> vec4<f32> {
     if (random_turn == 0.0) {
         return rotation;

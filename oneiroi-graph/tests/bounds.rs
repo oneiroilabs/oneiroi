@@ -8,7 +8,7 @@ use oneiroi_core::{
     node::{Cardinality, NodeDef, NodeRegistry},
     program::{ProgramBuilder, groups_param, prototype_param, total_param},
     store::ContentKey,
-    types::{Bounds, CopyRow, CopyTable, CopyTotal, DataType, TypeInfo},
+    types::{Bounds, DataType, ReferenceRow, ReferenceTable, ReferenceTotal, TypeInfo},
 };
 use oneiroi_graph::{Library, examples};
 use oneiroi_nodes::{
@@ -44,7 +44,7 @@ fn words<T: Pod>(values: &[T]) -> Vec<u32> {
 const STEPS: usize = 24;
 
 /// The points of `points` which are the furthest out in some direction: all it takes
-/// to find a box around copies of them, however they are turned.
+/// to find a box around references to them, however they are turned.
 fn outermost(points: &[Vec3]) -> Vec<Vec3> {
     const DIRECTIONS: usize = 200;
     let mut kept: Vec<usize> = (0..DIRECTIONS)
@@ -79,7 +79,7 @@ macro_rules! with_type {
     };
 }
 
-/// Points of each element of a value which is no copies, close enough together
+/// Points of each element of a value which is no references, close enough together
 /// that nothing of it is far from one. `None` for what is nowhere.
 fn points_of(ty: &TypeInfo, words: &[u32]) -> Option<Vec<Vec<Vec3>>> {
     fn each<T: Pod>(words: &[u32], points: impl Fn(&T) -> Vec<Vec3>) -> Vec<Vec<Vec3>> {
@@ -110,7 +110,7 @@ fn points_of(ty: &TypeInfo, words: &[u32]) -> Option<Vec<Vec<Vec3>>> {
     None
 }
 
-/// Points on the copies scattered over a shape, as a view makes them.
+/// Points on the references scattered over a shape, as a view makes them.
 fn scattered(ty: &TypeInfo, words: &[u32], shape: &[Vec3]) -> Option<Vec<Vec3>> {
     fn made<D: Distributable>(words: &[u32], shape: &[Vec3]) -> Vec<Vec3> {
         let mut all = Vec::new();
@@ -137,11 +137,11 @@ fn scattered(ty: &TypeInfo, words: &[u32], shape: &[Vec3]) -> Option<Vec<Vec3>> 
 }
 
 /// The smallest box around a value, `None` for what is nowhere.
-fn measured(ty: &TypeInfo, value: &[u32], copied: Option<[&[u32]; 3]>) -> Option<Bounds> {
+fn measured(ty: &TypeInfo, value: &[u32], companions: Option<[&[u32]; 3]>) -> Option<Bounds> {
     let Some(prototype) = ty.prototype else {
         return Some(Bounds::around(points_of(ty, value)?.into_iter().flatten()));
     };
-    let [shape, offsets, total] = copied.expect("copies come with their shape");
+    let [shape, offsets, total] = companions.expect("references come with their shape");
     let shape = points_of(prototype, shape)?;
     if ty.name.starts_with("scattered") {
         return Some(Bounds::around(scattered(
@@ -150,22 +150,22 @@ fn measured(ty: &TypeInfo, value: &[u32], copied: Option<[&[u32]; 3]>) -> Option
             &outermost(&shape.concat()),
         )?));
     }
-    let table = CopyTable::new(cast::<CopyRow>(value), CopyTotal::of_words(total));
+    let table = ReferenceTable::new(cast::<ReferenceRow>(value), ReferenceTotal::of_words(total));
     let groups: Vec<Vec<Vec3>> = match offsets {
         [] => vec![outermost(&shape.concat())],
         _ => (offsets.windows(2))
             .map(|group| outermost(&shape[group[0] as usize..group[1] as usize].concat()))
             .collect(),
     };
-    // Of very many copies some will do, with a step which meets every group.
+    // Of very many references some will do, with a step which meets every group.
     let step = (table.len() / 20_000).max(1) | 1;
-    let copies = table.iter().step_by(step).flat_map(|row| {
+    let references = table.iter().step_by(step).flat_map(|row| {
         let place = row.transform;
         groups[row.group as usize]
             .iter()
             .map(move |point| place.point(*point))
     });
-    Some(Bounds::around(copies))
+    Some(Bounds::around(references))
 }
 
 /// Panics unless `inner` is in `outer`, but for `close` of its size.
@@ -291,7 +291,7 @@ fn output_box(engine: &Engine, instance: &Instance, index: usize) -> Option<Boun
     let program = engine.programs().get(instance.program());
     let ty = program.slot(program.outputs[index].slot).ty;
     let value = |key: ContentKey| engine.store().read::<u32>(key).unwrap();
-    let copied = engine
+    let prototype = engine
         .prototype_keys_at(instance, index)
         .map(|(shape, groups)| {
             let total = engine.total_key_at(instance, index).unwrap();
@@ -300,7 +300,7 @@ fn output_box(engine: &Engine, instance: &Instance, index: usize) -> Option<Boun
     measured(
         &ty,
         value(engine.output_key_at(instance, index).unwrap()),
-        copied,
+        prototype,
     )
 }
 
@@ -419,7 +419,7 @@ fn boxes_hold_along_a_graph_of_any_numbers() {
             .collect();
         let (curves, smooth) = (b.join(&curves).unwrap(), b.constant(&[1u32]));
         let lofted = b.node(&LOFT, &[curves, smooth]).unwrap()[0];
-        // Put onto points twice, so that the second box is of copies.
+        // Put onto points twice, so that the second box is of references.
         let places: Vec<Vec3> = (0..5).map(|_| random.point(9.0)).collect();
         let places = b.constant(&places);
         let places = b.generic(&registry, &TO_POSES, &[places]).unwrap()[0];
@@ -433,7 +433,7 @@ fn boxes_hold_along_a_graph_of_any_numbers() {
         let (align, seed) = (b.constant(&[round / 3 % 3]), b.constant(&[round]));
         let still = b.constant(&[0.0f32]);
         let turn = if round % 5 == 0 { still } else { random_turn };
-        let copies = b
+        let references = b
             .generic(
                 &registry,
                 &INSTANCE,
@@ -441,13 +441,17 @@ fn boxes_hold_along_a_graph_of_any_numbers() {
             )
             .unwrap()[0];
         let moved = b
-            .generic(&registry, &TRANSFORM, &[copies, turned[1], turned[0], size])
+            .generic(
+                &registry,
+                &TRANSFORM,
+                &[references, turned[1], turned[0], size],
+            )
             .unwrap()[0];
-        let joined = b.join(&[copies, moved]).unwrap_or(moved);
+        let joined = b.join(&[references, moved]).unwrap_or(moved);
         for (name, slot) in [
             ("swept", swept),
             ("lofted", lofted),
-            ("copies", copies),
+            ("references", references),
             ("moved", joined),
         ] {
             b.output(name, slot);

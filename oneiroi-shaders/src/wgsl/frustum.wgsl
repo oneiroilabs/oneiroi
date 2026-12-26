@@ -7,7 +7,7 @@ struct Sight {
 
 // Where something is on screen: x, y and w of `view_projection * center`. All of what
 // is asked about a sphere starts from it, and from how long the rows of the matrix are:
-// those are the same for every copy, so they come with the arguments.
+// those are the same for every reference, so they come with the arguments.
 fn sight_of(center: vec3<f32>) -> vec3<f32> {
     return (args.view_projection * vec4<f32>(center, 1.0)).xyw;
 }

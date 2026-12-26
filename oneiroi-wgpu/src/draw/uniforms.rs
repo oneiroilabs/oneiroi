@@ -4,7 +4,7 @@
 //! with one write per buffer, since each write costs a GPU copy. Bind groups
 //! bind the blocks at their offsets, so they stay from frame to frame.
 
-use oneiroi_shaders::{BlockArgs, CopyArgs, CullArgs, DrawArgs, LodArgs, ScatterArgs};
+use oneiroi_shaders::{BlockArgs, CullArgs, DrawArgs, LodArgs, ReferenceArgs, ScatterArgs};
 
 /// What a slot of the block of a view holds.
 #[repr(u32)]
@@ -12,10 +12,10 @@ use oneiroi_shaders::{BlockArgs, CopyArgs, CullArgs, DrawArgs, LodArgs, ScatterA
 pub(super) enum UniformSlot {
     /// Its [`DrawArgs`] or [`LodArgs`], whichever way it is drawn.
     Args,
-    /// The [`CopyArgs`].
-    Copies,
-    /// The [`CullArgs`] of the culling of copies, the [`BlockArgs`] of copies which are
-    /// places of a block, or the [`ScatterArgs`] of copies on points: a view does one of
+    /// The [`ReferenceArgs`].
+    References,
+    /// The [`CullArgs`] of the culling of references, the [`BlockArgs`] of references which are
+    /// places of a block, or the [`ScatterArgs`] of references on points: a view does one of
     /// them.
     Cull,
 }
@@ -29,7 +29,7 @@ const LARGEST: u64 = {
     let sizes = [
         size_of::<DrawArgs>(),
         size_of::<LodArgs>(),
-        size_of::<CopyArgs>(),
+        size_of::<ReferenceArgs>(),
         size_of::<CullArgs>(),
         size_of::<BlockArgs>(),
         size_of::<ScatterArgs>(),

@@ -29,7 +29,7 @@ pub(super) struct Point {
     pub ndc: Vec2,
 }
 
-/// The passes for each type, and whether the view makes its copies. The editor makes them
+/// The passes for each type, and whether the view makes its references. The editor makes them
 /// ahead of the first click, a game never has them.
 #[derive(Default)]
 pub(super) struct Picker {
