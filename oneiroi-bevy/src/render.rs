@@ -587,7 +587,7 @@ impl Extracted {
             let plain = plain.into_iter().zip(&ids).filter_map(|(member, ids)| {
                 let source =
                     self.copies
-                        .source(group, member, 0..same.len(), member.own_values, ids)?;
+                        .source(group, member, 0..same.len(), &member.own_values, ids)?;
                 Some(Member::whole(
                     &member.values.drawable,
                     source,
