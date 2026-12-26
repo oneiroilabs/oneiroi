@@ -247,7 +247,7 @@ impl Scene {
             sides: 1,
             auto: Some(AutoDetail {
                 error: 0.25,
-                max_level: 6,
+                max_detail_level: 6,
                 viewport: (SIZE as f32, SIZE as f32),
                 colors: LodColors::Shaded,
                 count: false,

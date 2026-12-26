@@ -21,7 +21,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_shaders::{
     LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS,
-    LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, eye_of,
+    LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader, MAX_DETAIL_LEVEL, draw_lod, eye_of,
 };
 use wgpu::util::DeviceExt;
 
@@ -117,12 +117,12 @@ const TIGHTEST: f32 = 16.0;
 /// side of up to `small` pixels may be off as far as they like and are not
 /// taken in. Also gives how many there were of those.
 fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) -> (f32, usize) {
-    let level = |factor: f32| (factor.max(1.0).log2().ceil() as u32).min(MAX_LOD_LEVEL);
+    let detail_level = |factor: f32| (factor.max(1.0).log2().ceil() as u32).min(MAX_DETAIL_LEVEL);
     let morph = |index: u32, grid: u32, factor: f32| {
-        let level = level(factor).min(grid);
-        let shift = grid - level;
+        let detail_level = detail_level(factor).min(grid);
+        let shift = grid - detail_level;
         let k = (index + ((1 << shift) >> 1)) >> shift;
-        let steps = (1u32 << level) as f32;
+        let steps = (1u32 << detail_level) as f32;
         let place = k as f32 / steps;
         if k.is_multiple_of(2) {
             return place;
@@ -135,8 +135,8 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) 
         .iter()
         .map(|word| f32::from_bits(*word))
         .collect();
-    let levels = (level(lod[4]), level(lod[5]));
-    let cells = (1u32 << levels.0, 1u32 << levels.1);
+    let detail_levels = (detail_level(lod[4]), detail_level(lod[5]));
+    let cells = (1u32 << detail_levels.0, 1u32 << detail_levels.1);
     let vertex = |x: u32, y: u32| {
         let along = match y {
             0 => lod[0],
@@ -148,7 +148,10 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) 
             _ if x == cells.0 => lod[3],
             _ => lod[5],
         };
-        (morph(x, levels.0, along), morph(y, levels.1, across))
+        (
+            morph(x, detail_levels.0, along),
+            morph(y, detail_levels.1, across),
+        )
     };
     let sub = record[1];
     let cut = |at: f32, place: u32, cuts: u32| (place as f32 + at) / (1u32 << cuts) as f32;
@@ -406,14 +409,14 @@ fn compare<S: Surface>(
         viewport: [WIDTH, HEIGHT],
         error: 0.25,
         offset: 0,
-        max_level: MAX_LOD_LEVEL,
+        max_detail_level: MAX_DETAIL_LEVEL,
         debug: 0,
         patches: count,
         capacity: count,
         split_capacity,
         max_split,
         slices: 0,
-        batches: 1,
+        draw_batches: 1,
         mirrored: 0,
         _padding: [0; 3],
     };
@@ -517,19 +520,19 @@ fn compare<S: Surface>(
             // What is as fine as it gets may be off as far as it likes.
             let finest = got[2..8]
                 .iter()
-                .any(|&steps| f32::from_bits(steps) >= (1 << MAX_LOD_LEVEL) as f32);
+                .any(|&steps| f32::from_bits(steps) >= (1 << MAX_DETAIL_LEVEL) as f32);
             assert!(finest || off <= limit, "{what}: drawn {off} pixels off");
             seen.mirrored += usize::from(got[1] & MIRRORED != 0);
             seen.most_across = seen.most_across.max(f32::from_bits(got[7]));
             seen.close += usize::from(off > 0.5 * args.error);
-            let level = |inside: u32| {
+            let detail_level = |inside: u32| {
                 let inside = f32::from_bits(inside).max(1.0);
-                (inside.log2().ceil() as u32).min(MAX_LOD_LEVEL)
+                (inside.log2().ceil() as u32).min(MAX_DETAIL_LEVEL)
             };
-            let levels = (level(want[4]), level(want[5]));
+            let detail_levels = (detail_level(want[4]), detail_level(want[5]));
             assert_eq!(
                 bucket,
-                levels.0 * (MAX_LOD_LEVEL + 1) + levels.1,
+                detail_levels.0 * (MAX_DETAIL_LEVEL + 1) + detail_levels.1,
                 "{what}: in the wrong bucket"
             );
         }

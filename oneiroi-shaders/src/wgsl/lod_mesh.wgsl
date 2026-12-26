@@ -40,11 +40,11 @@ var<workgroup> mesh_row_u: array<f32, RINGS>;
 // Where along the patch the vertices of ring `ring` are, inside of it.
 // The rim of an edge which is coarser than the inside may put them
 // elsewhere, those vertices make their own row.
-fn mesh_ring_u(lod: Lod, levels: vec2<u32>, ring: u32) -> f32 {
+fn mesh_ring_u(lod: Lod, detail_levels: vec2<u32>, ring: u32) -> f32 {
     // Whether a vertex is on a rim is all that matters across, and the
     // middle of the grid is not, unless the patch has no inside at all.
-    let middle = (1u << levels.y) / 2u;
-    return lod_uv(lod, levels, vec2<u32>(ring, middle)).x;
+    let middle = (1u << detail_levels.y) / 2u;
+    return lod_uv(lod, detail_levels, vec2<u32>(ring, middle)).x;
 }
 
 // The bucket mesh shader `id` draws: the last which starts at or
@@ -85,10 +85,10 @@ fn ms_main(
     }
 
     let bucket = mesh_bucket(id);
-    let levels = lod_bucket_levels(bucket);
-    let cells = vec2<u32>(1u) << levels;
+    let detail_levels = lod_bucket_detail_levels(bucket);
+    let cells = vec2<u32>(1u) << detail_levels;
     let within = id - lod_state[LOD_MESH_FIRST + bucket];
-    let bundle = lod_mesh_bundle(levels);
+    let bundle = lod_mesh_bundle(detail_levels);
     var start = lod_state[LOD_BASES + bucket];
     var count = 1u;
     var block = vec2<u32>(0u);
@@ -97,7 +97,7 @@ fn ms_main(
         start += within * bundle;
         count = min(bundle, lod_state[LOD_COUNTS + bucket] - within * bundle);
     } else {
-        let blocks = lod_mesh_blocks(levels);
+        let blocks = lod_mesh_blocks(detail_levels);
         let per = blocks.x * blocks.y;
         start += within / per;
         let at = within % per;
@@ -121,7 +121,7 @@ fn ms_main(
     let rings = count * ring_count;
     for (var ring = lane; ring < rings; ring += LANES) {
         let k = ring / ring_count;
-        let u = mesh_ring_u(mesh_lods[k], levels, block.x + ring % ring_count);
+        let u = mesh_ring_u(mesh_lods[k], detail_levels, block.x + ring % ring_count);
         mesh_rows[ring] = sub_row(lod_record_sub(mesh_records[k]), u);
         mesh_row_u[ring] = u;
     }
@@ -134,7 +134,7 @@ fn ms_main(
         let local_vertex = vertex % vertex_count;
         let at = vec2<u32>(local_vertex / (size.y + 1u), local_vertex % (size.y + 1u));
         let lod = mesh_lods[k];
-        let uv = lod_uv(lod, levels, block + at);
+        let uv = lod_uv(lod, detail_levels, block + at);
         let sub = lod_record_sub(mesh_records[k]);
         let ring = k * ring_count + at.x;
         var row = mesh_rows[ring];

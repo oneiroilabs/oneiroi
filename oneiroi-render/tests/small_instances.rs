@@ -190,7 +190,7 @@ impl<'a> Scene<'a> {
             sides: 1,
             auto: Some(AutoDetail {
                 error: self.error,
-                max_level: 6,
+                max_detail_level: 6,
                 viewport: AutoDetail::area((width as f32, height as f32), self.scale),
                 colors: LodColors::Shaded,
                 count: true,

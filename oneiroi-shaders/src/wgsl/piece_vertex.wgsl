@@ -27,12 +27,12 @@ fn piece_vertex(
     let detail = piece_texel(texel + 2u);
     let more = piece_texel(texel + 3u);
     let lod = Lod(piece_unpack(detail.y), piece_unpack(more.x), piece_unpack(more.y));
-    let levels = vec2<u32>(detail.x >> PIECE_ALONG_SHIFT, detail.x >> PIECE_ACROSS_SHIFT) & vec2<u32>(7u);
-    var steps = vec2<u32>(1u) << levels;
+    let detail_levels = vec2<u32>(detail.x >> PIECE_ALONG_SHIFT, detail.x >> PIECE_ACROSS_SHIFT) & vec2<u32>(7u);
+    var steps = vec2<u32>(1u) << detail_levels;
     let bits = vec2<u32>(corner >> 1u, corner & 1u);
     let within = cell & (steps.x * steps.y - 1u);
     // First across.
-    var index = vec2<u32>(within >> levels.y, within & (steps.y - 1u));
+    var index = vec2<u32>(within >> detail_levels.y, within & (steps.y - 1u));
     var at = bits;
     var patch_index = 0u;
     var sub_bits = detail.x;
@@ -70,7 +70,7 @@ fn piece_vertex(
         // where the next one starts.
         uv = select(vec2<f32>(index) / vec2<f32>(steps), vec2<f32>(1.0), index == steps);
     } else {
-        uv = lod_uv(lod, levels, index);
+        uv = lod_uv(lod, detail_levels, index);
     }
     // One evaluation or the other, never both: a pass which only writes depth needs no normal
     // for the other references, and it is most of what a vertex costs there.

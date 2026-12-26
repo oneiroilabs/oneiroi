@@ -97,7 +97,7 @@ fn draw(
         sides: 1,
         auto: Some(AutoDetail {
             error: 1.0,
-            max_level: 6,
+            max_detail_level: 6,
             viewport: (SIZE.0 as f32, SIZE.1 as f32),
             colors: LodColors::Shaded,
             count: false,

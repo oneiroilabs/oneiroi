@@ -10,14 +10,14 @@ struct LodArgs {
     // How far what is drawn may be off on screen, in pixels.
     error: f32,
     offset: u32,
-    max_level: u32,
+    max_detail_level: u32,
     debug: u32,
     patches: u32,
     capacity: u32,
     split_capacity: u32,
     max_split: u32,
     slices: u32,
-    batches: u32,
+    draw_batches: u32,
     mirrored: u32,
 }
 
@@ -71,23 +71,23 @@ fn lod_most_steps(pixels: f32) -> f32 {
     return pixels / sqrt(128.0 * args.error);
 }
 
-fn lod_level(factor: f32) -> u32 {
+fn lod_detail_level(factor: f32) -> u32 {
     return u32(ceil(log2(max(factor, 1.0))));
 }
 
-// Where vertex `index` of a grid with 2^grid_level steps lies on an edge
-// which gets `factor` steps. The edge only has the vertices of the level
+// Where vertex `index` of a grid with 2^grid_detail_level steps lies on an edge
+// which gets `factor` steps. The edge only has the vertices of the detail level
 // above `factor`, so the others of the grid fall onto those. Every second
 // one of them is on its way from its neighbour to its own place, which it
-// reaches when `factor` reaches the level.
-fn lod_morph(index: u32, grid_level: u32, factor: f32) -> f32 {
-    let level = min(lod_level(factor), grid_level);
-    let shift = grid_level - level;
+// reaches when `factor` reaches the detail level.
+fn lod_morph(index: u32, grid_detail_level: u32, factor: f32) -> f32 {
+    let detail_level = min(lod_detail_level(factor), grid_detail_level);
+    let shift = grid_detail_level - detail_level;
     let k = (index + ((1u << shift) >> 1u)) >> shift;
-    let steps = f32(1u << level);
+    let steps = f32(1u << detail_level);
     var place = f32(k) / steps;
-    if (level > 0u && (k & 1u) == 1u) {
-        let coarser = f32(1u << (level - 1u));
+    if (detail_level > 0u && (k & 1u) == 1u) {
+        let coarser = f32(1u << (detail_level - 1u));
         let slid = clamp((factor - coarser) / coarser, 0.0, 1.0);
         place = mix(f32(k - 1u) / steps, place, slid);
     }
@@ -98,15 +98,15 @@ fn lod_inside(lod: Lod) -> vec2<f32> {
     return lod.inside;
 }
 
-// The uv of vertex `index` of a grid with 2^levels steps. The patch may
+// The uv of vertex `index` of a grid with 2^detail_levels steps. The patch may
 // need fewer steps than the grid has, then several vertices of the grid
 // share a place. The vertices which end up on the rim of the patch follow
 // the steps of the edge they are on, which is what the patch next to it
 // does as well.
-fn lod_uv(lod: Lod, levels: vec2<u32>, index: vec2<u32>) -> vec2<f32> {
+fn lod_uv(lod: Lod, detail_levels: vec2<u32>, index: vec2<u32>) -> vec2<f32> {
     let inside = lod_inside(lod);
-    let needed = min(vec2<u32>(lod_level(inside.x), lod_level(inside.y)), levels);
-    let shift = levels - needed;
+    let needed = min(vec2<u32>(lod_detail_level(inside.x), lod_detail_level(inside.y)), detail_levels);
+    let shift = detail_levels - needed;
     let k = (index + ((vec2<u32>(1u) << shift) >> vec2<u32>(1u))) >> shift;
     let last = vec2<u32>(1u) << needed;
 
@@ -129,5 +129,5 @@ fn lod_uv(lod: Lod, levels: vec2<u32>, index: vec2<u32>) -> vec2<f32> {
 
 fn lod_detail(lod: Lod) -> f32 {
     let inside = lod_inside(lod);
-    return log2(max(inside.x, inside.y)) / f32(max(args.max_level, 1u));
+    return log2(max(inside.x, inside.y)) / f32(max(args.max_detail_level, 1u));
 }

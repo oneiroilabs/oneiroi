@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use super::{MAX_LOD_LEVEL, PIECE_GRIDS};
+use super::{MAX_DETAIL_LEVEL, PIECE_GRIDS};
 
 /// The uniform of a [`DrawShader`](super::DrawShader).
 #[repr(C)]
@@ -508,9 +508,9 @@ pub struct LodArgs {
     pub error: f32,
     /// The word the first patch starts at in the page.
     pub offset: u32,
-    /// Patches never get finer than `2^max_level` steps along a side.
-    /// At most [`MAX_LOD_LEVEL`].
-    pub max_level: u32,
+    /// Patches never get finer than `2^max_detail_level` steps along a side.
+    /// At most [`MAX_DETAIL_LEVEL`].
+    pub max_detail_level: u32,
     /// How surfaces are coloured, see [`LodColors`](super::LodColors).
     pub debug: u32,
     /// How many patches there are. For references the culling says how many, and
@@ -529,13 +529,13 @@ pub struct LodArgs {
     /// power of two. `1` cuts none.
     pub max_split: u32,
     /// How many slices of patches the slice table has, see [`LOD_SLICE_WORDS`]:
-    /// `0` for none, which draws all patches as batch 0 with the material
+    /// `0` for none, which draws all patches as draw batch 0 with the material
     /// at the start of the constants.
     pub slices: u32,
-    /// How many batches the patches are sorted into, each drawn on its own
-    /// with a pipeline of its own: at least 1, at most [`LOD_MAX_BATCHES`].
-    /// Each has a block of [`LOD_BATCH_WORDS`] in the state.
-    pub batches: u32,
+    /// How many draw batches the patches are sorted into, each drawn on its own
+    /// with a pipeline of its own: at least 1, at most [`LOD_MAX_DRAW_BATCHES`].
+    /// Each has a block of [`LOD_DRAW_BATCH_WORDS`] in the state.
+    pub draw_batches: u32,
     /// Whether the camera [mirrors] what it sees, 1 or 0.
     pub mirrored: u32,
     pub _padding: [u32; 3],
@@ -594,25 +594,25 @@ pub fn around_of(view_projection: glam::Mat4) -> glam::Mat4 {
 
 /// How many words a record of the LOD prepass has: the patch, which piece
 /// of it, how fine it is drawn (its [`Lod`](super::draw_lod)), and the
-/// bucket it is drawn in, `batch * LOD_BUCKETS + bucket`.
+/// bucket it is drawn in, `draw_batch * LOD_BUCKETS + bucket`.
 pub const LOD_RECORD_WORDS: u64 = 9;
 
 /// The slice table of a view, behind all of its records: for every slice of
 /// patches drawn with the same material, ordered by where they start, the
-/// first patch and the batch it is drawn in. The prepass finds the slice of
+/// first patch and the draw batch it is drawn in. The prepass finds the slice of
 /// each patch by a binary search, so a joined value is one view however
 /// many materials it has, and every material among them one draw: all of
 /// its pixels read the same constants, which a GPU reads best.
 pub const LOD_SLICE_WORDS: u64 = 2;
 
-/// The most batches a view draws its patches with.
-pub const LOD_MAX_BATCHES: u32 = 64;
+/// The most draw batches a view draws its patches with.
+pub const LOD_MAX_DRAW_BATCHES: u32 = 64;
 
 /// How many buckets the patches are sorted into by how fine they are
-/// drawn, both ways: every level from 0 to [`MAX_LOD_LEVEL`] along times
+/// drawn, both ways: every detail level from 0 to [`MAX_DETAIL_LEVEL`] along times
 /// every one across. Without mesh shaders each is a draw of its own, all
 /// of them handed over at once.
-pub const LOD_BUCKETS: u64 = (MAX_LOD_LEVEL as u64 + 1) * (MAX_LOD_LEVEL as u64 + 1);
+pub const LOD_BUCKETS: u64 = (MAX_DETAIL_LEVEL as u64 + 1) * (MAX_DETAIL_LEVEL as u64 + 1);
 
 // `cs_buckets` takes every bucket in an invocation of its own, all of them
 // in one workgroup of 64.
@@ -646,7 +646,7 @@ pub const LOD_SORT_ARGS: u64 = 8;
 /// How many words the buffer has which the views of a prepass share.
 pub const LOD_VIEWS_WORDS: u64 = 12;
 
-// The state the LOD prepass keeps for every batch of a view, in words. It is
+// The state the LOD prepass keeps for every draw batch of a view, in words. It is
 // the indirect buffer of the draw as well.
 
 /// The mesh shaders which draw the sorted pieces, as indirect arguments.
@@ -695,15 +695,15 @@ pub const LOD_MESH_FIRST: u64 = LOD_BASES + LOD_BUCKETS;
 /// others count up from there, so they need no list.
 pub const LOD_GRID_FIRST: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
 
-/// How long the state of a batch is, in words.
+/// How long the state of a draw batch is, in words.
 pub const LOD_STATE_WORDS: u64 = LOD_GRID_FIRST + LOD_GRIDS;
 
-/// How far apart the states of the batches of a view are, in words: the
+/// How far apart the states of the draw batches of a view are, in words: the
 /// state, at the alignment of offsets of storage bindings, since the draw
-/// of each batch binds its own as if it were all there is. Batch 0 has
-/// what all batches count together: how many records are taken,
+/// of each draw batch binds its own as if it were all there is. Draw batch 0 has
+/// what all draw batches count together: how many records are taken,
 /// how many triangles, patches, ones turned away and looked at there are.
-pub const LOD_BATCH_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
+pub const LOD_DRAW_BATCH_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
 
 /// The words of the state buffer which start at 0 every frame: those
 /// from [`LOD_SPLIT_TAKEN`] on, up to the bases.
@@ -717,33 +717,35 @@ pub const LOD_CLEARED: std::ops::Range<u64> = LOD_SPLIT_TAKEN..LOD_BASES;
 /// for each indirect draw). Each entry is the draw shifted up by twice this many
 /// bits, how many steps along the corner is shifted up by them once, and how many
 /// across.
-pub const LOD_CORNER_BITS: u32 = MAX_LOD_LEVEL + 1;
+pub const LOD_CORNER_BITS: u32 = MAX_DETAIL_LEVEL + 1;
 
-/// The finest level a grid of [`LOD_GRID_CELLS`] can have one way.
-pub const LOD_GRID_MAX_LEVEL: u32 = LOD_GRID_CELLS.ilog2();
+/// The finest detail level a grid of [`LOD_GRID_CELLS`] can have one way.
+pub const LOD_GRID_MAX_DETAIL_LEVEL: u32 = LOD_GRID_CELLS.ilog2();
 
 const _: () = {
-    assert!(1 << MAX_LOD_LEVEL < 1 << LOD_CORNER_BITS);
+    assert!(1 << MAX_DETAIL_LEVEL < 1 << LOD_CORNER_BITS);
     assert!(LOD_DRAWS << (2 * LOD_CORNER_BITS) <= u32::MAX as u64);
     // The corners of one draw are counted with 16 bits.
-    let side = (1u64 << MAX_LOD_LEVEL) + 1;
+    let side = (1u64 << MAX_DETAIL_LEVEL) + 1;
     assert!(side * side <= 1 << 16);
 };
 
-/// Every pair of levels up to `most`, in the order corners and triangles are in.
-fn levels_up_to(most: u32) -> impl Iterator<Item = [u32; 2]> {
+/// Every pair of detail levels up to `most`, in the order corners and triangles are in.
+fn detail_levels_up_to(most: u32) -> impl Iterator<Item = [u32; 2]> {
     (0..=most).flat_map(move |along| (0..=most).map(move |across| [along, across]))
 }
 
 /// The vertex buffer of the multi draw, see [`LOD_CORNER_BITS`]: the corners of
 /// the cells of every bucket in turn, and then for each of [`LOD_GRIDS`],
-/// numbered behind the buckets, those of every pair of levels up to
-/// [`LOD_GRID_MAX_LEVEL`]. `lod_first_corner` of the shaders finds them. The same
+/// numbered behind the buckets, those of every pair of detail levels up to
+/// [`LOD_GRID_MAX_DETAIL_LEVEL`]. `lod_first_corner` of the shaders finds them. The same
 /// for every view and type.
 pub fn lod_corners() -> Vec<u32> {
-    let buckets = (0u32..).zip(levels_up_to(MAX_LOD_LEVEL));
-    let grids = (LOD_BUCKETS as u32..LOD_DRAWS as u32)
-        .flat_map(|grid| levels_up_to(LOD_GRID_MAX_LEVEL).map(move |levels| (grid, levels)));
+    let buckets = (0u32..).zip(detail_levels_up_to(MAX_DETAIL_LEVEL));
+    let grids = (LOD_BUCKETS as u32..LOD_DRAWS as u32).flat_map(|grid| {
+        detail_levels_up_to(LOD_GRID_MAX_DETAIL_LEVEL)
+            .map(move |detail_levels| (grid, detail_levels))
+    });
     let mut corners = Vec::new();
     for (draw, [along, across]) in buckets.chain(grids) {
         for x in 0..=1u32 << along {
@@ -756,13 +758,13 @@ pub fn lod_corners() -> Vec<u32> {
 }
 
 /// The index buffer of the multi draw: for every bucket in turn two triangles for
-/// each cell of its levels, of corners counted from the first one of the draw. So
+/// each cell of its detail levels, of corners counted from the first one of the draw. So
 /// a corner is worked out about once and not for each of its up to six triangles.
-/// A grid takes those of the bucket with the same levels, which
+/// A grid takes those of the bucket with the same detail levels, which
 /// `lod_first_index` of the shaders finds.
 pub fn lod_indices() -> Vec<u16> {
     let mut indices = Vec::new();
-    for [along, across] in levels_up_to(MAX_LOD_LEVEL) {
+    for [along, across] in detail_levels_up_to(MAX_DETAIL_LEVEL) {
         let ring = (1u16 << across) + 1;
         for x in 0..1u16 << along {
             for y in 0..1u16 << across {

@@ -1,5 +1,5 @@
 // Every bucket is a draw of its own, all of a view in one multi draw: as
-// many instances as it has patches, each a grid of the levels of the
+// many instances as it has patches, each a grid of the detail levels of the
 // bucket. Which bucket, and which corner of its cells, comes from the vertex
 // buffer, which the draw of a bucket starts at where its corners are. What is one
 // corner for several triangles is worked out once for all of them.
@@ -13,7 +13,7 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
     const MASK = (1u << LOD_CORNER_BITS) - 1u;
     var index = vec2<u32>(corner >> LOD_CORNER_BITS, corner) & vec2<u32>(MASK);
     let whole = DRAWS_REFERENCES && bucket >= LOD_BUCKETS;
-    var levels = vec2<u32>(0u);
+    var detail_levels = vec2<u32>(0u);
     var steps = vec2<u32>(1u);
     var record = 0u;
     // Only where a reference is a quad: everything after works out one point of its shape
@@ -42,8 +42,8 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
             return none;
         }
     } else {
-        levels = lod_bucket_levels(bucket);
-        steps = vec2<u32>(1u) << levels;
+        detail_levels = lod_bucket_detail_levels(bucket);
+        steps = vec2<u32>(1u) << detail_levels;
         record = lod_order[lod_state[LOD_BASES + bucket] + instance];
     }
     let sub = lod_record_sub(record);
@@ -67,7 +67,7 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
         uv = vec2<f32>(index) / fine;
     } else {
         lod = lod_record_lod(record);
-        uv = lod_uv(lod, levels, index);
+        uv = lod_uv(lod, detail_levels, index);
     }
     uv = select(uv, quad.uv, quads);
     let point = sub_point(sub, uv);

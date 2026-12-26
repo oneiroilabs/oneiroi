@@ -33,7 +33,7 @@ enum Field {
 struct Entry {
     /// What the property is called.
     name: String,
-    section: &'static str,
+    heading: &'static str,
     target: Target,
     field: Field,
 }
@@ -97,7 +97,7 @@ fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<He
         }
         let entry = |name: String, field| Entry {
             name,
-            section: port.section,
+            heading: port.heading,
             target: target(node, port.name.clone()),
             field,
         };
@@ -137,7 +137,7 @@ fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<He
         };
         let entry = Entry {
             name: name(port),
-            section: port.section,
+            heading: port.heading,
             target,
             field,
         };
@@ -216,19 +216,19 @@ impl OneiroiNodeValues {
 #[godot_api]
 impl IRefCounted for OneiroiNodeValues {
     fn on_get_property_list(&mut self) -> Vec<PropertyInfo> {
-        let heading = |name: &str, usage| PropertyInfo {
+        let property_heading = |name: &str, usage| PropertyInfo {
             variant_type: VariantType::NIL,
             class_name: StringName::default(),
             property_name: name.into(),
             hint_info: PropertyHintInfo::none(),
             usage,
         };
-        let mut properties = vec![heading(&self.title, PropertyUsageFlags::CATEGORY)];
-        let mut section = "";
+        let mut properties = vec![property_heading(&self.title, PropertyUsageFlags::CATEGORY)];
+        let mut heading = "";
         for entry in &self.entries {
-            if section != entry.section {
-                section = entry.section;
-                properties.push(heading(section, PropertyUsageFlags::GROUP));
+            if heading != entry.heading {
+                heading = entry.heading;
+                properties.push(property_heading(heading, PropertyUsageFlags::GROUP));
             }
             let name = &entry.name;
             properties.push(match &entry.field {
