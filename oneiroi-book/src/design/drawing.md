@@ -300,6 +300,7 @@ colour of their shape.
   each of them, and found the plane from the point the surface gave: 160 more vector
   instructions and 2 more registers for each vertex, and forests and the city took 2.4 to
   2.9% longer on an RX 7800 XT. Now there are fewer instructions than without the plane.
+  What is left is 0.5 to 0.6% in the forests, and 0.7 to 1.5% in the city.
 - **Its colour is the one of a single point.** The shape has 16 points spread over its
   area, and the number of the copy picks one of those which are seen. So nothing is
   averaged, no material needs a second shader, and the light is worked out as for any
