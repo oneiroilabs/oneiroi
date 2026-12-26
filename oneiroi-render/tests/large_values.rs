@@ -85,7 +85,7 @@ fn draw(
         material: None,
     };
     let placed = Placed::of(&store, &gpu, &[item], Some(&summary)).expect("all of it is there");
-    let parts: Vec<Placed> = placed.parts().collect();
+    let shards: Vec<Placed> = placed.shards().collect();
 
     let view = DrawView {
         view_projection: Mat4::perspective_infinite_reverse_rh(0.8, 2.0, 0.1)
@@ -108,11 +108,11 @@ fn draw(
     // Until everything is compiled, and then until clusters are used as well.
     for _ in 0..3 {
         renderer.stage.clear();
-        for (index, part) in parts.iter().enumerate() {
-            let source = part.source();
+        for (index, shard) in shards.iter().enumerate() {
+            let source = shard.source();
             renderer
                 .stage
-                .prepare_view(index, device, queue, SIZE, &part.drawable, source, &view);
+                .prepare_view(index, device, queue, SIZE, &shard.drawable, source, &view);
         }
         renderer.stage.wait_for_pipelines();
     }
@@ -166,7 +166,7 @@ fn draw(
     let errors = renderer.stage.errors();
     assert!(errors.is_empty(), "{errors:?}");
     let pixels = bytemuck::pod_collect_to_vec(&staging.get_mapped_range(..).unwrap());
-    (parts.len(), pixels)
+    (shards.len(), pixels)
 }
 
 /// More copies than one binding holds: the first and the last one, and those on both

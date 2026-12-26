@@ -10,11 +10,11 @@ use glam::Vec3;
 use oneiroi_core::{
     cost::Prices,
     material::{
-        AlphaMode, BakePlan, Baking, ColorSpace, ConstantKind, Expr, Faces, Fineness, Lighting,
-        MATERIAL, MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput,
-        STANDARD_INPUTS, STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShadedInput, ShaderOp,
-        TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureInput, TextureWrap, TriplanarInput,
-        bake_plan, cheap, generate, sampler,
+        AlphaMode, BakePlan, Baking, ColorSpace, Expr, Faces, Fineness, Lighting, MATERIAL,
+        MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput, STANDARD_INPUTS,
+        STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShadedInput, ShaderOp, TRIPLANAR_WGSL, TextureDecl,
+        TextureFilter, TextureInput, TextureWrap, TriplanarInput, ValueKind, bake_plan, cheap,
+        generate, sampler,
     },
     node::{GenericNode, Items, NodeDef, PortDecl},
     program::{BuildError, Program, ProgramId, SlotId, SlotSource},
@@ -26,13 +26,13 @@ use super::{Arg, LowerErrorKind, Lowerer};
 /// An index into [`Lowerer::materials`].
 pub(super) type MaterialId = usize;
 
-/// A material, with the slots of its constants.
+/// A material, with the slots of its values.
 pub(super) struct Lowered {
     wgsl: Arc<str>,
     structure: u64,
     settings: MaterialSettings,
     /// The values the shader reads, by the index it reads them at.
-    constants: Vec<SlotId>,
+    values: Vec<SlotId>,
     /// The images it reads, see
     /// [`Generated::textures`](oneiroi_core::material::Generated::textures).
     textures: Box<[TextureDecl]>,
@@ -291,15 +291,15 @@ impl Lowerer<'_> {
         Ok(made)
     }
 
-    /// A material of a graph this one calls, with its constants out of
+    /// A material of a graph this one calls, with its values out of
     /// `outputs`, what the call gives.
     fn imported(&mut self, material: &MaterialDecl, outputs: &[SlotId]) -> MaterialId {
         self.materials.push(Lowered {
             wgsl: material.wgsl.clone(),
             structure: material.structure,
             settings: material.settings,
-            constants: material
-                .constants
+            values: material
+                .values
                 .iter()
                 .map(|output| outputs[*output as usize])
                 .collect(),
@@ -319,7 +319,7 @@ impl Lowerer<'_> {
             lowered.wgsl.clone(),
             lowered.structure,
             lowered.settings,
-            &lowered.constants.clone(),
+            &lowered.values.clone(),
             &lowered.textures.clone(),
         );
         if let Some(plan) = lowered.bake {
@@ -427,7 +427,7 @@ impl Lowerer<'_> {
                     .map(|input| self.read_input(*input))
                     .collect();
                 for (port, arg) in node.inputs.iter().zip(args).take(settings_at) {
-                    call.push(self.standard_constant(node, port, *arg)?);
+                    call.push(self.standard_value(node, port, *arg)?);
                 }
                 let call = self.push(Expr::Call {
                     name: "standard_material",
@@ -572,16 +572,16 @@ impl Lowerer<'_> {
         if generated.textures.len() > MAX_MATERIAL_TEXTURES {
             return Err((None, LowerErrorKind::TooManyImages));
         }
-        let constants = generated
-            .constants
+        let values = generated
+            .values
             .iter()
-            .map(|expr| self.constants[expr])
+            .map(|expr| self.material_values[expr])
             .collect();
         self.materials.push(Lowered {
             wgsl: generated.wgsl,
             structure: generated.structure,
             settings,
-            constants,
+            values,
             textures: generated.textures.into(),
             bake: match baking {
                 Baking::Auto => bake_plan(&self.exprs, fields, |expr| self.known(expr))
@@ -598,22 +598,17 @@ impl Lowerer<'_> {
         Ok(self.materials.len() - 1)
     }
 
-    /// The constant `arg` is at input `port` of Standard Material: a single
+    /// The value `arg` is at input `port` of Standard Material: a single
     /// value, also where it is a choice, so that it never changes the
     /// shader.
-    fn standard_constant(
-        &mut self,
-        node: &NodeDef,
-        port: &PortDecl,
-        arg: Arg,
-    ) -> Result<u32, Failed> {
+    fn standard_value(&mut self, node: &NodeDef, port: &PortDecl, arg: Arg) -> Result<u32, Failed> {
         match arg {
             Arg::Slot(slot, None)
-                if ConstantKind::of(&self.builder.slot_type(slot)).is_some()
+                if ValueKind::of(&self.builder.slot_type(slot)).is_some()
                     && self.builder.slot_type(slot) == port.ty =>
             {
                 match self.builder.items(slot) {
-                    Items::One => Ok(self.constant(slot)),
+                    Items::One => Ok(self.value(slot)),
                     Items::Many | Items::Nested => {
                         Err((Some(port.name.to_string()), LowerErrorKind::ListPerPixel))
                     }
@@ -625,7 +620,7 @@ impl Lowerer<'_> {
 
     /// The expression `arg` is at input `port` of `node`, which works per
     /// pixel: a value per pixel as it is, a choice as its number, and any
-    /// other single value as a constant.
+    /// other single value as a material value.
     fn expr(&mut self, node: &NodeDef, port: &PortDecl, arg: Arg) -> Result<u32, Failed> {
         let at = |kind| (Some(port.name.to_string()), kind);
         if let Some(shaded) = Shaded::of(&port.ty) {
@@ -633,7 +628,7 @@ impl Lowerer<'_> {
                 Arg::Shaded(expr, given) if given == shaded => Ok(expr),
                 Arg::Slot(slot, None) if self.builder.slot_type(slot) == shaded.uniform() => {
                     match self.builder.items(slot) {
-                        Items::One => Ok(self.constant(slot)),
+                        Items::One => Ok(self.value(slot)),
                         Items::Many | Items::Nested => Err(at(LowerErrorKind::ListPerPixel)),
                     }
                 }
@@ -646,11 +641,11 @@ impl Lowerer<'_> {
         }
         match arg {
             Arg::Slot(slot, None)
-                if ConstantKind::of(&self.builder.slot_type(slot)).is_some()
+                if ValueKind::of(&self.builder.slot_type(slot)).is_some()
                     && self.builder.slot_type(slot) == port.ty =>
             {
                 match self.builder.items(slot) {
-                    Items::One => Ok(self.constant(slot)),
+                    Items::One => Ok(self.value(slot)),
                     Items::Many | Items::Nested => Err(at(LowerErrorKind::ListPerPixel)),
                 }
             }
@@ -658,29 +653,29 @@ impl Lowerer<'_> {
         }
     }
 
-    /// A constant of a material, whose value is in `slot`. Every one is an
+    /// A value of a material, whose value is in `slot`. Every one is an
     /// expression of its own, so that the shader is the same whatever the
     /// values are.
-    fn constant(&mut self, slot: SlotId) -> u32 {
-        let kind = ConstantKind::of(&self.builder.slot_type(slot))
-            .expect("only single numbers and vectors are constants");
-        let expr = self.push(Expr::Constant(kind));
-        self.constants.insert(expr, slot);
+    fn value(&mut self, slot: SlotId) -> u32 {
+        let kind = ValueKind::of(&self.builder.slot_type(slot))
+            .expect("only single numbers and vectors are values");
+        let expr = self.push(Expr::Value(kind));
+        self.material_values.insert(expr, slot);
         expr
     }
 
-    /// The value of the constant expression `expr` where it is baked into
+    /// The value of the value expression `expr` where it is baked into
     /// the program, as a vector: a number in `x`.
     fn known(&self, expr: u32) -> Option<Vec3> {
-        let slot = *self.constants.get(&expr)?;
+        let slot = *self.material_values.get(&expr)?;
         let SlotSource::Const { words, .. } = &self.builder.slot(slot).source else {
             return None;
         };
         let word = |at: usize| words.get(at).map(|word| f32::from_bits(*word));
-        match ConstantKind::of(&self.builder.slot_type(slot))? {
-            ConstantKind::F32 => Some(Vec3::new(word(0)?, 0.0, 0.0)),
-            ConstantKind::Vec3 => Some(Vec3::new(word(0)?, word(1)?, word(2)?)),
-            ConstantKind::U32 => Some(Vec3::new(*words.first()? as f32, 0.0, 0.0)),
+        match ValueKind::of(&self.builder.slot_type(slot))? {
+            ValueKind::F32 => Some(Vec3::new(word(0)?, 0.0, 0.0)),
+            ValueKind::Vec3 => Some(Vec3::new(word(0)?, word(1)?, word(2)?)),
+            ValueKind::U32 => Some(Vec3::new(*words.first()? as f32, 0.0, 0.0)),
         }
     }
 

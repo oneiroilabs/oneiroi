@@ -237,10 +237,10 @@ pub struct BlockArgs {
     /// See [`CullArgs::slots`] and [`CullArgs::vertices`].
     pub slots: u32,
     pub vertices: u32,
-    /// How many units there is room for: the chunks of all places, or fewer if those are in
+    /// How many units there is room for: the sections of all places, or fewer if those are in
     /// places themselves.
     pub units: u32,
-    /// How many clusters the block has: those of the chunks are behind them.
+    /// How many clusters the block has: those of the sections are behind them.
     pub clusters: u32,
     /// Of places which are in places themselves, and zero of others: the word the first
     /// outer one starts at, and how many there are.
@@ -249,7 +249,7 @@ pub struct BlockArgs {
     /// How many inner places there are, how many units those are together, and how many times 64 those are.
     pub inner: u32,
     pub inner_units: u32,
-    pub inner_groups: u32,
+    pub inner_clusters: u32,
     /// Which word of the list the ones which are seen start at, and how many there is room
     /// for.
     pub outer_list: u32,
@@ -262,7 +262,7 @@ pub struct BlockArgs {
     pub opened_at: u32,
     /// What is in a uniform itself starts at a multiple of 16 bytes.
     pub _padding: u32,
-    pub chunks: BlockChunks,
+    pub sections: BlockSections,
     pub _rest: [u32; 3],
 }
 
@@ -270,31 +270,31 @@ pub struct BlockArgs {
 /// [`cull_blocks_in_pieces`](super::cull_blocks_in_pieces).
 pub const NO_OUTER: u32 = u32::MAX;
 
-/// How a block of copies is cut into chunks, which [`cull_blocks`](super::cull_blocks)
+/// How a block of copies is cut into sections, which [`cull_blocks`](super::cull_blocks)
 /// looks at first, and in which order the copies of one are thinned out.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct BlockChunks {
+pub struct BlockSections {
     /// How many there are.
     pub count: u32,
     /// How many rows each has, whole [clusters](CLUSTER_COPIES). The last ones of the last
-    /// chunk may be beyond the block.
+    /// section may be beyond the block.
     pub rows: u32,
     /// [`share_of`] `rows`.
     pub share: f32,
-    /// Row `i` of a chunk is copy `i * step % rows` to stay, and copy `i` is row
+    /// Row `i` of a section is copy `i * step % rows` to stay, and copy `i` is row
     /// `i * step_back % rows`.
     pub step: u32,
     pub step_back: u32,
 }
 
-impl BlockChunks {
+impl BlockSections {
     /// A sixteenth of them is a cluster, and that is the least which stays of far ones
-    /// as long as there is room. Smaller chunks are looked at more often, larger ones
+    /// as long as there is room. Smaller sections are looked at more often, larger ones
     /// say less of where their copies are.
     pub const MOST: u32 = 2048;
 
-    /// The chunks of a block of `rows` rows.
+    /// The sections of a block of `rows` rows.
     pub fn of(rows: u32) -> Self {
         let count = rows.div_ceil(Self::MOST).max(1);
         let rows = rows.div_ceil(count).max(1).next_multiple_of(CLUSTER_COPIES);
@@ -311,19 +311,19 @@ impl BlockChunks {
     /// How many copies a view keeps room for of a block of `rows` rows in `places` places:
     /// at most `most`, but for all where that is less.
     pub fn room(places: u32, rows: u32, most: u32) -> u32 {
-        let chunks = Self::of(rows);
-        let units = u64::from(places) * u64::from(chunks.count);
+        let sections = Self::of(rows);
+        let units = u64::from(places) * u64::from(sections.count);
         // As `cs_fit` counts them if none is thinned out, with some room to spare.
-        let all = units * u64::from(chunks.rows) * 20 / 19 + 1;
+        let all = units * u64::from(sections.rows) * 20 / 19 + 1;
         all.min(u64::from(most)) as u32
     }
 }
 
-/// [`BlockChunks::step`] and [`BlockChunks::step_back`] for chunks of 1, 2 and more
+/// [`BlockSections::step`] and [`BlockSections::step_back`] for sections of 1, 2 and more
 /// clusters.
 static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
     let steps = |rows: u32| {
-        // Those which stay are `step_back` apart, over and over around the chunk. How
+        // Those which stay are `step_back` apart, over and over around the section. How
         // evenly any number of them is spread follows from the quotients Euclid finds of
         // it and `rows`: small ones are best, all 1 for the golden ratio. `None` if some
         // rows never have their turn.
@@ -345,7 +345,7 @@ static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
             .expect("it shares no factor");
         (step, step_back)
     };
-    let clusters = 1..=BlockChunks::MOST / CLUSTER_COPIES;
+    let clusters = 1..=BlockSections::MOST / CLUSTER_COPIES;
     clusters
         .map(|clusters| steps(clusters * CLUSTER_COPIES))
         .collect()
@@ -438,8 +438,8 @@ pub struct ScatterArgs {
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
     pub sight: Sight,
-    /// How many pixels apart the points of a level are where the level
-    /// is gone: a level grows in while its points come from `fade` to
+    /// How many pixels apart the points of a tier are where the tier
+    /// is gone: a tier grows in while its points come from `fade` to
     /// twice as far apart.
     pub fade: f32,
     /// Copies smaller than this many pixels across are not drawn.

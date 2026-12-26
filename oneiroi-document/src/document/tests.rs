@@ -13,7 +13,7 @@ use oneiroi_nodes::meta::{
 };
 
 use crate::{
-    Host, NEW_PORT, PortView, Side, Target, components, format_value, parse_value, view::new_port,
+    Host, NEW_PORT, PinInfo, Side, Target, components, format_value, info::new_port, parse_value,
 };
 use glam::Vec3;
 use oneiroi_core::{
@@ -104,8 +104,8 @@ fn required_inputs_are_told_from_optional_ones() {
     let document = Document::example();
     let [curve, _, sweep] = nodes(&document);
     let required = |node, name: &str| {
-        let view = document.view(node).unwrap();
-        let port = view.inputs.iter().find(|port| port.name == name).unwrap();
+        let info = document.info(node).unwrap();
+        let port = info.inputs.iter().find(|port| port.name == name).unwrap();
         (port.required, port.optional())
     };
     // Linked or not, the spine and the profile are needed, the scale
@@ -140,16 +140,16 @@ fn nodes_are_shown_as_the_registry_describes_them() {
     let [_, _, sweep] = nodes(&document);
     let mesh = add_mesh(&mut document);
 
-    let view = document.view(sweep).unwrap();
-    assert_eq!(view.title, "Sweep");
-    let ports = |ports: &[PortView]| -> Vec<_> {
+    let info = document.info(sweep).unwrap();
+    assert_eq!(info.title, "Sweep");
+    let ports = |ports: &[PinInfo]| -> Vec<_> {
         ports
             .iter()
             .map(|p| (p.name.clone(), p.ty.name()))
             .collect()
     };
     assert_eq!(
-        ports(&view.inputs),
+        ports(&info.inputs),
         [
             ("spine".to_string(), "cubic_nurbs_segment"),
             ("profile".to_string(), "profile"),
@@ -159,10 +159,10 @@ fn nodes_are_shown_as_the_registry_describes_them() {
     );
     // What comes out is known by what went in: a circle along a curve.
     assert_eq!(
-        ports(&view.outputs),
+        ports(&info.outputs),
         [("surface".to_string(), "tube_patch")]
     );
-    assert_eq!(document.view(mesh).unwrap().outputs.len(), 4);
+    assert_eq!(document.info(mesh).unwrap().outputs.len(), 4);
 
     let labels: Vec<_> = document.palette().iter().map(|e| e.to_string()).collect();
     assert_eq!(
@@ -260,11 +260,11 @@ fn pins_are_coloured_by_what_they_carry() {
     let document = Document::example();
     let [curve, circle, sweep] = nodes(&document);
     let hue = |node, output: bool| {
-        let view = document.view(node).unwrap();
+        let info = document.info(node).unwrap();
         let port = if output {
-            &view.outputs[0]
+            &info.outputs[0]
         } else {
-            &view.inputs[1]
+            &info.inputs[1]
         };
         document.kind_text(port).hue
     };
@@ -282,10 +282,10 @@ fn ports_are_described_by_notes_over_their_nodes() {
     let mut document = Document::example();
     let [curve, _, sweep] = nodes(&document);
 
-    let view = document.view(curve).unwrap();
-    assert_eq!(view.title, "NURBS Curve");
-    assert!(view.doc.starts_with("A smooth curve"), "{}", view.doc);
-    let points = &view.inputs[0];
+    let info = document.info(curve).unwrap();
+    assert_eq!(info.title, "NURBS Curve");
+    assert!(info.doc.starts_with("A smooth curve"), "{}", info.doc);
+    let points = &info.inputs[0];
     assert_eq!(
         (points.name.as_str(), points.label.as_str()),
         ("points", "Control points")
@@ -302,7 +302,7 @@ fn ports_are_described_by_notes_over_their_nodes() {
             doc: Some("Where the tube *goes*.".into()),
         },
     );
-    let spine = document.view(sweep).unwrap().inputs[0].clone();
+    let spine = document.info(sweep).unwrap().inputs[0].clone();
     assert_eq!(
         (spine.label.as_str(), spine.doc.as_str()),
         ("Path", "Where the tube *goes*.")
@@ -319,7 +319,7 @@ fn ports_are_described_by_notes_over_their_nodes() {
         },
     );
     assert_eq!(document.note(sweep, Side::Input, "spine"), Note::default());
-    assert_eq!(document.view(sweep).unwrap().inputs[0].label, "Spine");
+    assert_eq!(document.info(sweep).unwrap().inputs[0].label, "Spine");
 }
 
 #[test]
@@ -332,11 +332,11 @@ fn a_graph_as_a_node_is_described_by_what_is_inside() {
 
     document.open("tube");
     let used = document.add(NodeKind::Graph("graph".into()), [0.0, 0.0]);
-    let view = document.view(used).unwrap();
+    let info = document.info(used).unwrap();
     // Without notes, like the ports the parameters and outputs come from.
-    assert_eq!(view.doc, "");
-    assert_eq!(view.inputs[0].label, "Radius");
-    assert_eq!(view.inputs[0].doc, "The radius.");
+    assert_eq!(info.doc, "");
+    assert_eq!(info.inputs[0].label, "Radius");
+    assert_eq!(info.inputs[0].doc, "The radius.");
 
     // A note inside wins over the node, and one of the graph over both.
     document.open("graph");
@@ -350,7 +350,7 @@ fn a_graph_as_a_node_is_described_by_what_is_inside() {
         },
     );
     document.open("tube");
-    assert_eq!(document.view(used).unwrap().inputs[0].doc, "How round.");
+    assert_eq!(document.info(used).unwrap().inputs[0].doc, "How round.");
     document.open("graph");
     let mut about = document.about().clone();
     about.doc = Some("A circle of its own.".into());
@@ -363,13 +363,13 @@ fn a_graph_as_a_node_is_described_by_what_is_inside() {
     );
     document.set_about(about);
     document.open("tube");
-    let view = document.view(used).unwrap();
-    assert_eq!(view.doc, "A circle of its own.");
+    let info = document.info(used).unwrap();
+    assert_eq!(info.doc, "A circle of its own.");
     assert_eq!(
-        (view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()),
+        (info.inputs[0].label.as_str(), info.inputs[0].doc.as_str()),
         ("Size", "How large.")
     );
-    assert_eq!(view.outputs[0].doc, "The circle.");
+    assert_eq!(info.outputs[0].doc, "The circle.");
 
     // And a note on the node in this graph wins over all of them.
     document.set_note(
@@ -381,15 +381,15 @@ fn a_graph_as_a_node_is_described_by_what_is_inside() {
             doc: None,
         },
     );
-    let view = document.view(used).unwrap();
+    let info = document.info(used).unwrap();
     assert_eq!(
-        (view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()),
+        (info.inputs[0].label.as_str(), info.inputs[0].doc.as_str()),
         ("Thickness", "How large.")
     );
 
     let mut loaded = document.reopened();
     loaded.open("tube");
-    assert_eq!(loaded.view(used), document.view(used));
+    assert_eq!(loaded.info(used), document.info(used));
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn assert_like_new(document: &Document, edit: &str) {
     let mut new = document.reopened();
     assert!(new.open(document.current()));
     for (id, _) in document.graph().nodes() {
-        assert_eq!(document.view(id), new.view(id), "{edit}: node {id:?}");
+        assert_eq!(document.info(id), new.info(id), "{edit}: node {id:?}");
     }
     let entries = |document: &Document| -> Vec<String> {
         document.palette().iter().map(|e| e.to_string()).collect()
@@ -633,10 +633,10 @@ fn what_is_kept_between_edits_is_what_a_new_document_makes() {
 
     let handle = document.gizmo(curve).unwrap().handles[2].clone();
     assert!(document.drag_gizmo(curve, &handle, Move::To([1.0, 2.0, 3.0])));
-    assert!(document.views.get().is_some(), "a drag keeps the views");
+    assert!(document.infos.get().is_some(), "a drag keeps the infos");
     assert_like_new(&document, "a gizmo");
     document.move_nodes(&[curve], [5.0, 5.0]);
-    assert!(document.views.get().is_some(), "a move keeps the views");
+    assert!(document.infos.get().is_some(), "a move keeps the infos");
     assert!(document.set_input(circle, "radius", "0.4"));
     assert_like_new(&document, "a value");
 
@@ -669,7 +669,7 @@ fn what_is_kept_between_edits_is_what_a_new_document_makes() {
     assert_like_new(&document, "a node less");
 }
 
-/// Whatever is edited, taking it back gives the same graphs, views and
+/// Whatever is edited, taking it back gives the same graphs, infos and
 /// preview as before, and making it again the same as after.
 #[test]
 fn every_edit_is_taken_back_and_made_again() {
@@ -747,7 +747,7 @@ fn a_renamed_graph_stays_the_node_it_was() {
     assert!(document.rename_graph("tube", "pipe"));
     let kind = &document.graph().node(used).unwrap().kind;
     assert_eq!(*kind, NodeKind::Graph("pipe".into()));
-    assert_eq!(document.view(used).unwrap().title, "pipe");
+    assert_eq!(document.info(used).unwrap().title, "pipe");
     assert_eq!(document.shown(), shown, "nothing has to run again");
     assert_like_new(&document, "user open");
 
@@ -803,7 +803,7 @@ fn copies_are_numbered_on() {
     assert_eq!(document.duplicate_graph("no such graph"), None);
 }
 
-/// The graph view unlinks when a link is picked up, and links when it is
+/// The graph unlinks when a link is picked up, and links when it is
 /// dropped on another pin.
 #[test]
 fn a_link_moved_to_another_pin_is_one_step() {
@@ -865,7 +865,7 @@ fn graphs_used_as_nodes_are_lowered_again_when_they_changed() {
     // An edit of the graph which uses them lowers none of them again.
     let before = document.programs.clone();
     let input = document
-        .view(user)
+        .info(user)
         .unwrap()
         .inputs
         .iter()
@@ -1016,7 +1016,7 @@ fn the_limits_allow_every_value_of_the_examples() {
         assert!(document.open(&name));
         let nodes: Vec<_> = document.graph().nodes().map(|(id, _)| id).collect();
         for node in nodes {
-            for port in document.view(node).unwrap().inputs.clone() {
+            for port in document.info(node).unwrap().inputs.clone() {
                 let Some(fields) = document.fields(&Target::Input(node, port.name.clone())) else {
                     continue;
                 };
@@ -1218,12 +1218,12 @@ fn what_somebody_else_changed_is_taken_over() {
     let circle = document.add_node("curve.circle", [0.0, 0.0]);
     document.set_display(Some(circle));
     assert_ne!(document.shown(), shown);
-    assert!(document.view(circle).is_some());
+    assert!(document.info(circle).is_some());
 
     document.replace(before.clone());
     assert_eq!(document.current(), "tube");
     assert_eq!(document.shown(), shown);
-    assert!(document.view(circle).is_none());
+    assert!(document.info(circle).is_none());
     assert!(!document.can_undo());
     assert!(!document.is_changed());
 
@@ -1248,8 +1248,8 @@ fn numbers_are_set_as_they_are() {
     assert!(!document.set_words(&radius, &[word, word]));
     // One to pick from is a number too.
     let math = document.add_node("value.math", [0.0, 0.0]);
-    let view = document.view(math).unwrap();
-    let choice = view.inputs.iter().find(|port| !port.choices.is_empty());
+    let info = document.info(math).unwrap();
+    let choice = info.inputs.iter().find(|port| !port.choices.is_empty());
     let choice = Target::Input(math, choice.unwrap().name.clone());
     assert!(document.fields(&choice).is_none());
     assert!(document.set_words(&choice, &[1]));
@@ -1263,7 +1263,7 @@ fn every_wire_is_a_link() {
     let output = document.graph().output_node().unwrap();
     assert!(links.iter().any(|link| link.to == output));
     for link in &links {
-        let [from, to] = [link.from, link.to].map(|id| document.view(id).unwrap());
+        let [from, to] = [link.from, link.to].map(|id| document.info(id).unwrap());
         assert!(from.outputs.iter().any(|port| port.name == link.output));
         assert!(to.inputs.iter().any(|port| port.name == link.input));
     }
@@ -1313,7 +1313,7 @@ fn a_graph_is_not_pasted_into_itself() {
     assert!(document.open(&tube));
     let pasted = document.paste(&text, [0.0; 2]);
     assert_eq!(pasted.len(), 1);
-    assert_eq!(document.view(pasted[0]).unwrap().title, "Circle");
+    assert_eq!(document.info(pasted[0]).unwrap().title, "Circle");
     assert!(document.open(&user));
 }
 

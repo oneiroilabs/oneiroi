@@ -344,7 +344,7 @@ enum BakeState {
     Live,
     /// Drawn with the default material until it is baked.
     Waiting,
-    /// Baked from what `print` says: its constants and images.
+    /// Baked from what `print` says: its values and images.
     Baked { ids: [ImageId; 3], print: u64 },
 }
 
@@ -388,7 +388,7 @@ impl Bakes {
                 self.states[index] = BakeState::Live;
                 continue;
             }
-            let Some((material, constants)) = session.material(scene, index as u32) else {
+            let Some((material, values)) = session.material(scene, index as u32) else {
                 continue;
             };
             if baker.is_broken(material.structure) {
@@ -397,7 +397,7 @@ impl Bakes {
             }
             let ids: Vec<ImageId> = textures.ids(&material.textures).collect();
             let mut hasher = DefaultHasher::new();
-            (material.structure, &material.constants, &ids, material.bake).hash(&mut hasher);
+            (material.structure, &material.values, &ids, material.bake).hash(&mut hasher);
             let print = hasher.finish();
             match self.states[index] {
                 BakeState::Baked { print: baked, .. } if baked == print && !images_changed => {
@@ -408,8 +408,8 @@ impl Bakes {
                     self.states[index] = BakeState::Waiting;
                 }
             }
-            let constants: Vec<_> = constants.collect();
-            todo.push((index, print, material, constants, ids));
+            let values: Vec<_> = values.collect();
+            todo.push((index, print, material, values, ids));
         }
         if todo.is_empty() {
             session.baking = false;
@@ -417,12 +417,12 @@ impl Bakes {
         }
         let bakes: Vec<BakeMaterial<'_>> = todo
             .iter()
-            .map(|(index, _, material, constants, ids)| BakeMaterial {
+            .map(|(index, _, material, values, ids)| BakeMaterial {
                 key: *index as u64,
                 wgsl: &material.wgsl,
                 structure: material.structure,
                 plan: material.bake.expect("only those which can be"),
-                constants,
+                values,
                 images: ids,
             })
             .collect();
@@ -738,7 +738,7 @@ impl PreviewPipeline {
                     wgsl: default.wgsl.clone(),
                     structure: default.structure,
                     settings: default.settings,
-                    constants: 0,
+                    values: 0,
                     textures: 0,
                 },
                 SharedMaterial::new(&standard, MaterialSettings::default()),
@@ -875,7 +875,7 @@ impl PreviewPipeline {
         let Some(gpu) = session.engine().executor().gpu() else {
             return;
         };
-        let constants = self.materials.constants();
+        let values = self.materials.values();
         // `None` for what is not there.
         let placed: Vec<(Range<usize>, Option<Placed>)> = slices_of(drawn, |key| store.get(key))
             .into_iter()
@@ -885,8 +885,10 @@ impl PreviewPipeline {
                 let summary = summary.and_then(|shape| session.known_summary(shape));
                 let placed = Placed::of(store, gpu, slices, summary);
                 let missing = placed.is_none().then_some(None);
-                let parts = placed.into_iter().flat_map(Placed::parts).map(Some);
-                parts.chain(missing).map(move |part| (span.clone(), part))
+                let shards = placed.into_iter().flat_map(Placed::shards).map(Some);
+                shards
+                    .chain(missing)
+                    .map(move |shard| (span.clone(), shard))
             })
             .collect();
         let views_of_camera = placed.len();
@@ -915,7 +917,7 @@ impl PreviewPipeline {
                     let materials: Vec<ViewSlice> = materials
                         .map(|(&first, slice)| ViewSlice {
                             first,
-                            material: self.materials.of(slice, &constants),
+                            material: self.materials.of(slice, &values),
                         })
                         .collect();
                     self.renderer.stage.use_slices(index, &materials);
@@ -985,10 +987,10 @@ fn casts_shadow(drawn: &DrawItem) -> bool {
 #[derive(Default)]
 struct FrameMaterials {
     /// By the index of the material in the session, `None` while its
-    /// constants are not all there.
+    /// values are not all there.
     materials: Vec<Option<FrameMaterial>>,
-    /// The constants of all of them, one after the other.
-    constants: Vec<(iced::wgpu::Buffer, Location)>,
+    /// The values of all of them, one after the other.
+    values: Vec<(iced::wgpu::Buffer, Location)>,
     /// The images of all of them, one after the other.
     images: Vec<ImageId>,
     /// Says whether the shadow map still shows the scene, see
@@ -1000,8 +1002,8 @@ struct FrameMaterial {
     wgsl: Arc<str>,
     structure: u64,
     settings: MaterialSettings,
-    /// Where its constants are in [`FrameMaterials::constants`].
-    constants: Range<usize>,
+    /// Where its values are in [`FrameMaterials::values`].
+    values: Range<usize>,
     /// Where its images are in [`FrameMaterials::images`].
     images: Range<usize>,
 }
@@ -1017,14 +1019,14 @@ impl FrameMaterials {
         scene: &Scene,
     ) {
         self.materials.clear();
-        self.constants.clear();
+        self.values.clear();
         self.images.clear();
         for index in 0..scene.materials.len() {
-            let Some((material, constants)) = session.material(scene, index as u32) else {
+            let Some((material, values)) = session.material(scene, index as u32) else {
                 self.materials.push(None);
                 continue;
             };
-            let (first_constant, first_image) = (self.constants.len(), self.images.len());
+            let (first_value, first_image) = (self.values.len(), self.images.len());
             let state = bakes.states.get(index).copied();
             let (wgsl, structure, settings) = match state.unwrap_or(BakeState::Live) {
                 BakeState::Baked { ids, .. } => {
@@ -1034,12 +1036,12 @@ impl FrameMaterials {
                         .map_or(BakeDomain::SurfaceUv, |plan| plan.domain);
                     let baked = bakes.shader(material.settings, domain);
                     let shader = (baked.wgsl.clone(), baked.structure, material.settings);
-                    // A baked tile reads one constant, the period of its
+                    // A baked tile reads one value, the period of its
                     // tile, which the baker keeps.
-                    if !baked.constants.is_empty() {
+                    if !baked.values.is_empty() {
                         let baker = bakes.baker.as_ref();
                         let period = baker.and_then(|baker| baker.period(index as u64));
-                        self.constants.extend(period);
+                        self.values.extend(period);
                     }
                     shader
                 }
@@ -1049,8 +1051,8 @@ impl FrameMaterials {
                 }
                 BakeState::Live => {
                     self.images.extend(textures.ids(&material.textures));
-                    self.constants
-                        .extend(constants.map(|(page, location)| (page.clone(), location)));
+                    self.values
+                        .extend(values.map(|(page, location)| (page.clone(), location)));
                     (material.wgsl.clone(), material.structure, material.settings)
                 }
             };
@@ -1058,7 +1060,7 @@ impl FrameMaterials {
                 wgsl,
                 structure,
                 settings,
-                constants: first_constant..self.constants.len(),
+                values: first_value..self.values.len(),
                 images: first_image..self.images.len(),
             }));
         }
@@ -1086,25 +1088,23 @@ impl FrameMaterials {
             else {
                 continue;
             };
-            let constants = scene.materials[index].as_ref().map(|of| &of.constants);
+            let values = scene.materials[index].as_ref().map(|of| &of.values);
             // A bake is drawn again into the images it has.
             let print = match bakes.get(index) {
                 Some(BakeState::Baked { print, .. }) => Some(*print),
                 _ => None,
             };
             let images = &self.images[material.images.clone()];
-            (material.structure, constants, print, images).hash(&mut hasher);
+            (material.structure, values, print, images).hash(&mut hasher);
         }
         hasher.finish()
     }
 
-    /// The constants of all materials the way [`FrameMaterials::of`] takes
+    /// The values of all materials the way [`FrameMaterials::of`] takes
     /// them.
-    fn constants(&self) -> Vec<(&iced::wgpu::Buffer, Location)> {
-        let constants = self.constants.iter();
-        constants
-            .map(|(page, location)| (page, *location))
-            .collect()
+    fn values(&self) -> Vec<(&iced::wgpu::Buffer, Location)> {
+        let values = self.values.iter();
+        values.map(|(page, location)| (page, *location)).collect()
     }
 
     /// What `drawn` is drawn with: its material, and for a surface without
@@ -1112,7 +1112,7 @@ impl FrameMaterials {
     fn of<'a>(
         &'a self,
         drawn: &DrawItem,
-        constants: &'a [(&'a iced::wgpu::Buffer, Location)],
+        values: &'a [(&'a iced::wgpu::Buffer, Location)],
     ) -> Option<ViewMaterial<'a>> {
         let material = drawn
             .material
@@ -1122,7 +1122,7 @@ impl FrameMaterials {
                 wgsl: &material.wgsl,
                 structure: material.structure,
                 settings: material.settings,
-                constants: &constants[material.constants.clone()],
+                values: &values[material.values.clone()],
                 images: &self.images[material.images.clone()],
             });
         }
@@ -1131,7 +1131,7 @@ impl FrameMaterials {
             wgsl: &default.wgsl,
             structure: default.structure,
             settings: default.settings,
-            constants: &[],
+            values: &[],
             images: &[],
         })
     }
@@ -1240,7 +1240,7 @@ mod tests {
 
     /// The shadow map is kept while only the look of an opaque material
     /// changes, and drawn anew with another shape or faces. Of a mask everything
-    /// counts: any of its constants may move its holes.
+    /// counts: any of its values may move its holes.
     #[test]
     fn a_shadow_map_is_kept_for_what_does_not_change_shadows() {
         use crate::document::Document;
@@ -1275,7 +1275,7 @@ mod tests {
                             wgsl: material.wgsl.clone(),
                             structure: material.structure,
                             settings: material.settings,
-                            constants: 0..0,
+                            values: 0..0,
                             images: 0..0,
                         })
                     })

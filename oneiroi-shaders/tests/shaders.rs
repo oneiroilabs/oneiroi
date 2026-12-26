@@ -3,14 +3,14 @@
 
 use oneiroi_core::{
     material::{
-        AlphaMode, BakeImage, ColorSpace, ConstantKind, Expr, Fineness, Generated, Lighting,
-        MaterialSettings, ShadedInput, TextureDecl, cheap, generate,
+        AlphaMode, BakeImage, ColorSpace, Expr, Fineness, Generated, Lighting, MaterialSettings,
+        ShadedInput, TextureDecl, ValueKind, cheap, generate,
     },
     node::{Drawable, NodeRegistry, Topology},
     wgsl::validate,
 };
 use oneiroi_shaders::{
-    DrawMaterial, Images, LodMethod, Looks, PieceRows, bake, draw, draw_lines, draw_lod,
+    DrawMaterial, Images, LodMethod, OwnValues, PieceRows, bake, draw, draw_lines, draw_lod,
     draw_lod_with, draw_pieces, draw_with, items::placed_alone, pick_pieces, scatter,
     scatter_pieces,
 };
@@ -134,7 +134,7 @@ fn bake_shaders_are_valid() {
     let generated = everything(&MaterialSettings::default());
     let source = bake(
         &generated.wgsl,
-        generated.constants.len() as u32,
+        generated.values.len() as u32,
         generated.textures.len() as u32,
     );
     validate("bake", &source).unwrap_or_else(|e| panic!("{e}"));
@@ -149,7 +149,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
     use ShadedInput::*;
     let exprs = vec![
         Expr::Input(RestPosition),
-        Expr::Constant(ConstantKind::F32),
+        Expr::Value(ValueKind::F32),
         Expr::Input(Instance),
         Expr::Literal(3),
         Expr::Call {
@@ -202,10 +202,10 @@ fn drawn(generated: &Generated, settings: MaterialSettings, images: Images) -> D
     DrawMaterial {
         wgsl: &generated.wgsl,
         settings,
-        constants: generated.constants.len() as u32,
+        values: generated.values.len() as u32,
         textures: generated.textures.len() as u32,
         images,
-        looks: Looks::Same,
+        own_values: OwnValues::Same,
         host: None,
     }
 }
@@ -234,16 +234,21 @@ fn every_surface_can_be_drawn_with_a_material() {
         // The 9 surface types, instances of each, and each of the 9
         // scattered over the 9 kinds of points.
         assert_eq!(drawn, 9 + 9 + 9 * 9);
-        // Many values can have constants of their own each, and images as well.
+        // Many values can have values of their own each, and images as well.
         let own = match images {
-            Images::Bindless => &[Looks::Constants, Looks::Images][..],
-            Images::Slots => &[Looks::Constants],
+            Images::Bindless => &[OwnValues::Values, OwnValues::Images][..],
+            Images::Slots => &[OwnValues::Values],
         };
-        let all = own
-            .iter()
-            .flat_map(|&looks| placed(&registry).into_iter().map(move |of| (looks, of)));
-        for (looks, drawable) in all {
-            let material = DrawMaterial { looks, ..material };
+        let all = own.iter().flat_map(|&own_values| {
+            placed(&registry)
+                .into_iter()
+                .map(move |of| (own_values, of))
+        });
+        for (own_values, drawable) in all {
+            let material = DrawMaterial {
+                own_values,
+                ..material
+            };
             if drawable.topology == Topology::Surface {
                 draw_with(&drawable, Some(material)).unwrap_or_else(|e| panic!("{e}"));
                 for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
@@ -283,8 +288,8 @@ fn every_surface_can_be_drawn_with_a_material() {
 }
 
 /// The image of a material is found where the way it is bound says: in
-/// the array of all of them, after the entries of its constants, or in
-/// a binding of the draw of its own. Its constants likewise: in the
+/// the array of all of them, after the entries of its values, or in
+/// a binding of the draw of its own. Its values likewise: in the
 /// array of all pages, or in pages bound with the draw.
 #[test]
 fn images_are_read_where_they_are_bound() {
@@ -299,7 +304,7 @@ fn images_are_read_where_they_are_bound() {
         .unwrap()
         .wgsl;
     assert!(bindless.contains("binding_array<texture_2d<f32>>"));
-    let after = generated.constants.len();
+    let after = generated.values.len();
     assert!(
         bindless.contains(&format!("material_table[{after}u + image].x")),
         "{bindless}"

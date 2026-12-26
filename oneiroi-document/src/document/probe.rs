@@ -182,11 +182,11 @@ impl<H: Host> Document<H> {
                 let source = self.graph().node(*from)?;
                 // What a parameter is while the graph is edited.
                 if matches!(source.kind, NodeKind::Input) {
-                    let view = self.param_view(self.graph().param(output)?);
-                    let PinType::Exact(ty) = view.ty else {
+                    let info = self.param_info(self.graph().param(output)?);
+                    let PinType::Exact(ty) = info.ty else {
                         return None;
                     };
-                    let words = self.seen_with.get(output).unwrap_or(&view.default);
+                    let words = self.seen_with.get(output).unwrap_or(&info.default);
                     let value = words_to_value(words, ty.scalar);
                     return to.graph.set(node, port, value).ok();
                 }
@@ -204,9 +204,9 @@ impl<H: Host> Document<H> {
         ports: &[(&str, &Input)],
     ) -> Vec<Option<Vec<u32>>> {
         let mut copied = Copied::new();
-        let view = self.view(node);
+        let info = self.info(node);
         let mut wanted = |port: &str, input: &Input| {
-            let ports = &view?.inputs;
+            let ports = &info?.inputs;
             let ty = ports.iter().find(|known| known.name == port)?.typed()?;
             // A node which hands on what it is given, as its own type.
             let reader = [F32.id, VEC3.id]

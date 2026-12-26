@@ -8,7 +8,7 @@ becomes part of a shape, so no edit of a material runs a geometry node again.
 - `shaded<f32>` and `shaded<vec3>` are a number or a vector for every pixel.
   Position, Normal or Random per Instance give them.
 - Math, Mix and Noise are generic. On a list they run as kernels. On a value per
-  pixel they become part of a shader. A single value becomes a constant of the
+  pixel they become part of a shader. A single value becomes a value of the
   material. A list never becomes a value per pixel, since nothing says which
   element belongs to which pixel.
 - Such values only exist while a graph is lowered and are never stored. They can
@@ -18,7 +18,7 @@ becomes part of a shape, so no edit of a material runs a geometry node again.
 
 ## Shaders
 
-- **Each material has its own shader**, and all of its values are constants. A
+- **Each material has its own shader**, and all of its single values are material values. A
   slider never compiles anything. A new link compiles in the background, and
   until then the default material is drawn.
 - **Standard Material** is one shader for all of its uses, compiled at the
@@ -31,17 +31,17 @@ becomes part of a shape, so no edit of a material runs a geometry node again.
 With 500 different shaders, a cold start took 110 ms for each and 7 ms with the
 cache on disk. Standard Materials took none.
 
-## Constants
+## Material values
 
-Shaders read constants right where the graph left them, in the pages of the
-store. Every material of a view is a draw of its own, so that a constant is the
+Shaders read material values right where the graph left them, in the pages of the
+store. Every material of a view is a draw of its own, so that a value is the
 same for the whole draw. The way there:
 
-| Constants are | Frame of 2000 materials |
+| Material values are | Frame of 2000 materials |
 |---|---|
 | copied for every view in every frame | 65.6 ms: 30,000 tiny copies with a barrier each |
 | copied when they change | 26.5 ms, but still 50 ms while they all move |
-| read in place | 16 ms while they all move. 1964 different shaders took 0.75 ms longer on the GPU, since AMD reads a constant slowly if it could differ per pixel |
+| read in place | 16 ms while they all move. 1964 different shaders took 0.75 ms longer on the GPU, since AMD reads a value slowly if it could differ per pixel |
 | read in place, a draw per material | The same, and 0.67 of those 0.75 ms are gone |
 
 The rows are from different builds, and other things got faster in between.
@@ -125,7 +125,7 @@ generated shader knows neither of them, so nothing in it is special for a host.
 
 | Group | Holds | Changes |
 |---|---|---|
-| 0 | The patches, the arguments, the table of constants | with each draw |
+| 0 | The patches, the arguments, the table of material values | with each draw |
 | 1 | Images, samplers and pages, the same for all materials | when an image is loaded |
 | 2, 3 | What the light needs | with each camera |
 

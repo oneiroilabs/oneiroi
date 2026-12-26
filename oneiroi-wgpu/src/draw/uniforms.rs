@@ -88,15 +88,15 @@ impl BufferRange {
 /// grow, since views prepared earlier in a frame are already bound to
 /// theirs: more views get another buffer. At 256-byte slots one buffer is
 /// 192 KiB, and all views of a frame take one write up to 256 of them.
-const CHUNK_VIEWS: usize = 256;
+const VIEWS_PER_BUFFER: usize = 256;
 
 /// The arguments of all views: the buffers on the GPU, what they are to
 /// hold and what they hold.
 pub(super) struct Uniforms {
-    /// One for every [`CHUNK_VIEWS`] views.
+    /// One for every [`VIEWS_PER_BUFFER`] views.
     buffers: Vec<wgpu::Buffer>,
     /// What the buffers are to hold, by view and [`UniformSlot`], one
-    /// chunk after the other.
+    /// buffer after the other.
     wanted: Vec<u8>,
     /// What they hold since the last upload; shorter while a buffer has
     /// not been uploaded yet.
@@ -120,8 +120,8 @@ impl Uniforms {
         }
     }
 
-    fn chunk_bytes(&self) -> usize {
-        CHUNK_VIEWS * UniformSlot::COUNT as usize * self.stride as usize
+    fn buffer_bytes(&self) -> usize {
+        VIEWS_PER_BUFFER * UniformSlot::COUNT as usize * self.stride as usize
     }
 
     /// Makes room for the blocks of `views` views, leaving every [`BufferRange`]
@@ -136,36 +136,36 @@ impl Uniforms {
             );
             self.stride = LARGEST.div_ceil(align) * align;
         }
-        let chunk = self.chunk_bytes();
-        while self.buffers.len() * CHUNK_VIEWS < views {
+        let bytes = self.buffer_bytes();
+        while self.buffers.len() * VIEWS_PER_BUFFER < views {
             self.buffers
                 .push(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Oneiroi View Args"),
-                    size: chunk as u64,
+                    size: bytes as u64,
                     usage: wgpu::BufferUsages::UNIFORM
                         | wgpu::BufferUsages::STORAGE
                         | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }));
-            self.wanted.resize(self.wanted.len() + chunk, 0);
+            self.wanted.resize(self.wanted.len() + bytes, 0);
         }
     }
 
     /// The buffer of view `view`, and where in it slot `slot` is.
     fn at(&self, view: usize, slot: UniformSlot) -> (usize, u64) {
-        let in_chunk = (view % CHUNK_VIEWS) as u64;
+        let in_buffer = (view % VIEWS_PER_BUFFER) as u64;
         (
-            view / CHUNK_VIEWS,
-            (in_chunk * UniformSlot::COUNT + slot as u64) * self.stride,
+            view / VIEWS_PER_BUFFER,
+            (in_buffer * UniformSlot::COUNT + slot as u64) * self.stride,
         )
     }
 
     /// Where slot `slot` of view `view` is, `size` bytes of it. Only after
     /// [`Uniforms::fit`] for the view.
     pub(super) fn slice(&self, view: usize, slot: UniformSlot, size: usize) -> BufferRange {
-        let (chunk, offset) = self.at(view, slot);
+        let (buffer, offset) = self.at(view, slot);
         BufferRange {
-            buffer: self.buffers[chunk].clone(),
+            buffer: self.buffers[buffer].clone(),
             offset,
             size: wgpu::BufferSize::new(size as u64),
         }
@@ -181,8 +181,8 @@ impl Uniforms {
     ) -> BufferRange {
         const { assert!(size_of::<T>() as u64 <= LARGEST, "missing in `LARGEST`") }
         let bytes = bytemuck::bytes_of(args);
-        let (chunk, offset) = self.at(view, slot);
-        let at = chunk * self.chunk_bytes() + offset as usize;
+        let (buffer, offset) = self.at(view, slot);
+        let at = buffer * self.buffer_bytes() + offset as usize;
         self.wanted[at..at + bytes.len()].copy_from_slice(bytes);
         self.slice(view, slot, bytes.len())
     }
@@ -190,15 +190,15 @@ impl Uniforms {
     /// Uploads what changed since the last upload, with one write for
     /// each buffer which changed.
     pub(super) fn upload(&mut self, queue: &wgpu::Queue) {
-        let chunk = self.chunk_bytes();
+        let bytes = self.buffer_bytes();
         let stride = self.stride as usize;
         for (index, buffer) in self.buffers.iter().enumerate() {
-            let start = index * chunk;
-            let wanted = &self.wanted[start..start + chunk];
+            let start = index * bytes;
+            let wanted = &self.wanted[start..start + bytes];
             // Slot by slot: comparing a slot is a `memcmp`, and a slot
             // which changed is uploaded whole.
-            let range = match self.uploaded.get(start..start + chunk) {
-                None => Some(0..chunk),
+            let range = match self.uploaded.get(start..start + bytes) {
+                None => Some(0..bytes),
                 Some(uploaded) => {
                     let slots = || {
                         wanted

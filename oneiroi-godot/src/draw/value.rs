@@ -16,7 +16,7 @@ use oneiroi::{
     types::{Bounds, CopyRow, CopyTable, CopyTotal, DataType, DistributeRecipe, Similarity},
 };
 
-use super::{blocks::Block, group::THIN_COPIES};
+use super::{blocks::Block, draw_group::THIN_COPIES};
 use crate::device::GodotExecutor;
 
 /// How far something reaches whose node can not say, and only the device knows.
@@ -40,8 +40,8 @@ pub(super) struct Ready {
     pub scattered: Option<Spread>,
     pub summary: Arc<ShapeSummary>,
     pub bounds: Bounds,
-    /// The words each constant of its material starts at.
-    pub constants: Vec<u32>,
+    /// The words each value of its material starts at.
+    pub values: Vec<u32>,
     /// The words it reads, where each starts and how many.
     pub ranges: Vec<(u32, u32)>,
 }
@@ -88,18 +88,18 @@ impl Value {
         executor: &GodotExecutor,
         summaries: &mut Summaries,
     ) -> Self {
-        let constants = material.map_or(&[][..], |material| &material.constants);
+        let values = material.map_or(&[][..], |material| &material.values);
         let shape = item.shape.into_iter().flat_map(|(a, b)| [a, b]);
         let keys = || std::iter::once(item.key).chain(shape.clone());
         let holder = Arc::new(());
-        let read = keys().chain(item.total).chain(constants.iter().copied());
+        let read = keys().chain(item.total).chain(values.iter().copied());
         store.hold_all(read, &holder);
         Self {
             item: *item,
             drawable,
             material: material.cloned(),
             faces: material.map_or(Faces::Front, |material| material.settings.faces),
-            ready: ready(item, &drawable, constants, store, executor, summaries),
+            ready: ready(item, &drawable, values, store, executor, summaries),
             _holder: holder,
         }
     }
@@ -114,7 +114,7 @@ pub(super) fn total(item: &DrawItem, store: &Store) -> CopyTotal {
 fn ready(
     item: &DrawItem,
     drawable: &Drawable,
-    constants: &[ContentKey],
+    values: &[ContentKey],
     store: &Store,
     executor: &GodotExecutor,
     summaries: &mut Summaries,
@@ -222,7 +222,7 @@ fn ready(
         let (center, radius) = looked_at()?;
         Some(Bounds::centered(Vec3::splat(radius)).plus(Bounds::around([center])))
     });
-    let constants: Vec<_> = constants
+    let values: Vec<_> = values
         .iter()
         .map(|key| place(*key))
         .collect::<Option<_>>()?;
@@ -234,7 +234,7 @@ fn ready(
         scattered,
         summary,
         bounds: bounds.unwrap_or(Bounds::centered(Vec3::splat(UNKNOWN))),
-        constants: constants.iter().map(|(start, _)| *start).collect(),
+        values: values.iter().map(|(start, _)| *start).collect(),
         ranges,
     })
 }

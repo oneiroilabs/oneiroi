@@ -14,9 +14,9 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, Looks, MATERIAL_BINDING,
-    MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, QUAD_BINDING, draws_quads, lod_corners,
-    lod_indices,
+    DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, MATERIAL_BINDING,
+    MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, OwnValues, QUAD_BINDING, draws_quads,
+    lod_corners, lod_indices,
 };
 
 use super::{
@@ -109,7 +109,7 @@ impl DrawKey {
 }
 
 /// A pipeline which draws a type with a material. Materials of the same
-/// structure share it, whatever their constants.
+/// structure share it, whatever their values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct MaterialKey {
     pub(super) draw: DrawKey,
@@ -120,14 +120,14 @@ pub(super) struct MaterialKey {
     /// How images are got at, which changes the layout.
     pub(super) images: Images,
     /// What of the material each value has of its own, see
-    /// [`Places::looks`](super::Places::looks): reading it costs every pixel more.
-    pub(super) looks: Looks,
+    /// [`Places::own_values`](super::Places::own_values): reading it costs every pixel more.
+    pub(super) own_values: OwnValues,
     /// The [`HostLight::id`] of what lights it, 0 for nothing and for depth.
     pub(super) host: u64,
 }
 
 impl MaterialKey {
-    /// Whether it reads constants and images: all but the depth which every
+    /// Whether it reads values and images: all but the depth which every
     /// opaque material shares do.
     pub(super) fn reads_material(&self) -> bool {
         self.structure != OPAQUE_DEPTH
@@ -184,8 +184,8 @@ pub(super) struct MaterialJob {
     pub(super) drawable: Drawable,
     pub(super) wgsl: std::sync::Arc<str>,
     pub(super) settings: MaterialSettings,
-    /// How many constants and images it reads.
-    pub(super) constants: u32,
+    /// How many values and images it reads.
+    pub(super) values: u32,
     pub(super) textures: u32,
     pub(super) images: Images,
     /// What lights it, `None` for its own colour.
@@ -224,10 +224,10 @@ pub(super) fn compile_material(
     let material = DrawMaterial {
         wgsl: &job.wgsl,
         settings: job.settings,
-        constants: job.constants,
+        values: job.values,
         textures: job.textures,
         images: job.images,
-        looks: job.key.looks,
+        own_values: job.key.own_values,
         host: job.host.as_ref().map(|host| &*host.wgsl),
     };
     // Images bound with every draw are bindings of their own.
@@ -413,12 +413,12 @@ enum Variant<'a> {
     /// The one without a material, and the prepass of those which pick
     /// their own detail.
     Default(Option<&'a str>),
-    /// One of a material, with its constants besides: how it gets at its
+    /// One of a material, with its values besides: how it gets at its
     /// images, and how many it binds with every draw.
     Material(Images, u32),
     /// Only the depth of a type, for every material which is no mask.
     OpaqueDepth,
-    /// Only the depth of a mask, with its holes: its constants, images and
+    /// Only the depth of a mask, with its holes: its values, images and
     /// `fs_depth`.
     MaskDepth(Images, u32),
 }
@@ -505,7 +505,7 @@ fn build(
             ..buffer(QUAD_BINDING, wgpu::BufferBindingType::Uniform)
         });
     }
-    // The constants and images of the material, only for its fragments.
+    // The values and images of the material, only for its fragments.
     if let Variant::Material(access, slots) | Variant::MaskDepth(access, slots) = variant {
         entries.push(wgpu::BindGroupLayoutEntry {
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -514,7 +514,7 @@ fn build(
                 wgpu::BufferBindingType::Storage { read_only: true },
             )
         });
-        // The pages its constants are in, unless they are all in the group
+        // The pages its values are in, unless they are all in the group
         // of all materials.
         if access == Images::Slots {
             entries.extend(

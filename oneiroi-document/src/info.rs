@@ -5,7 +5,7 @@ use oneiroi_core::{
     node::{Cardinality, PortType},
     types::{Trait, TypeInfo},
 };
-use oneiroi_graph::Carried;
+use oneiroi_graph::Member;
 use oneiroi_nodes::meta::{Quantity, label_of};
 
 /// What a pin carries, as far as it is known.
@@ -37,7 +37,7 @@ impl From<PortType> for PinType {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct PortView {
+pub struct PinInfo {
     pub name: String,
     /// What it is called where it is shown.
     pub label: String,
@@ -62,11 +62,11 @@ pub struct PortView {
     /// The heading an input is under, empty for none.
     pub section: &'static str,
     /// What an output carries in this graph, as far as it runs, and an output of
-    /// the graph gets: a part for each type and material.
-    pub parts: Vec<Carried>,
+    /// the graph gets: a member for each type and material.
+    pub members: Vec<Member>,
 }
 
-impl PortView {
+impl PinInfo {
     /// A pin without text which nothing is typed into.
     pub fn new(name: impl Into<String>, ty: PinType, cardinality: Cardinality) -> Self {
         Self {
@@ -81,7 +81,7 @@ impl PortView {
             default_ty: None,
             quantity: Quantity::Number,
             section: "",
-            parts: Vec::new(),
+            members: Vec::new(),
         }
     }
 
@@ -116,11 +116,11 @@ pub(crate) fn name_after(port: &str, label: &str) -> String {
     }
 }
 
-/// The pins of `outputs`. A value of several parts, like a tree of wood and
+/// The pins of `outputs`. A value of several members, like a tree of wood and
 /// leaves, comes as an output of the same name for each, and is one pin: of
 /// their type if they share one, else of any.
-pub(crate) fn one_for_each_name(outputs: impl Iterator<Item = PortView>) -> Vec<PortView> {
-    let mut pins: Vec<PortView> = Vec::new();
+pub(crate) fn one_for_each_name(outputs: impl Iterator<Item = PinInfo>) -> Vec<PinInfo> {
+    let mut pins: Vec<PinInfo> = Vec::new();
     for output in outputs {
         match pins.iter_mut().find(|pin| pin.name == output.name) {
             Some(pin) => {
@@ -154,8 +154,8 @@ pub(crate) fn unique(name: &str, taken: impl Fn(&str) -> bool) -> String {
         .unwrap()
 }
 
-pub(crate) fn new_port() -> PortView {
-    PortView::new(NEW_PORT, PinType::Unknown, Cardinality::Many)
+pub(crate) fn new_port() -> PinInfo {
+    PinInfo::new(NEW_PORT, PinType::Unknown, Cardinality::Many)
 }
 
 /// Which side of a node a port is on.
@@ -167,12 +167,12 @@ pub enum Side {
 
 /// A node as it is shown.
 #[derive(Debug, Clone, PartialEq)]
-pub struct NodeView {
+pub struct NodeInfo {
     pub title: String,
     /// What the node does, as markdown.
     pub doc: String,
-    pub inputs: Vec<PortView>,
-    pub outputs: Vec<PortView>,
+    pub inputs: Vec<PinInfo>,
+    pub outputs: Vec<PinInfo>,
     /// Whether the registry knows the node.
     pub known: bool,
 }

@@ -4,13 +4,13 @@ use crate::cost::{PixelWork, Prices};
 const SCALE: &str = "fn scale_it(v: vec3<f32>, by: f32) -> vec3<f32> { return v * by; }";
 const LENGTH: &str = "fn length_of(v: vec3<f32>) -> f32 { return length(v); }";
 
-/// A material whose base color is the surface uv scaled by a constant,
+/// A material whose base color is the surface uv scaled by a value,
 /// whose roughness is the length of that, and whose other fields are
-/// constants. Expression 9 is read by nothing.
+/// values. Expression 9 is read by nothing.
 fn exprs() -> (Vec<Expr>, Vec<ExprId>) {
     let exprs = vec![
         Expr::Input(ShadedInput::SurfaceUv),
-        Expr::Constant(ConstantKind::F32),
+        Expr::Value(ValueKind::F32),
         Expr::Call {
             name: "scale_it",
             library: &[SCALE],
@@ -25,11 +25,11 @@ fn exprs() -> (Vec<Expr>, Vec<ExprId>) {
             fineness: Fineness::unknown,
             cost: cheap,
         },
-        Expr::Constant(ConstantKind::F32),
-        Expr::Constant(ConstantKind::F32),
-        Expr::Constant(ConstantKind::Vec3),
-        Expr::Constant(ConstantKind::F32),
-        Expr::Constant(ConstantKind::F32),
+        Expr::Value(ValueKind::F32),
+        Expr::Value(ValueKind::F32),
+        Expr::Value(ValueKind::Vec3),
+        Expr::Value(ValueKind::F32),
+        Expr::Value(ValueKind::F32),
         Expr::Input(ShadedInput::Normal),
     ];
     // base color, alpha, alpha cutoff, metallic, roughness, reflectance,
@@ -62,11 +62,11 @@ fn a_material_is_written_once_per_expression_in_the_order_it_is_read() {
     elsewhere[0] = Expr::Input(ShadedInput::RestPosition);
     let elsewhere = generate(&elsewhere, &fields, &MaterialSettings::default());
     assert!(!reads_coordinates(&elsewhere.wgsl));
-    // Constants are read at the index they are first read at, and once
+    // Values are read at the index they are first read at, and once
     // however many fields read them.
-    assert_eq!(generated.constants, [1, 4, 5, 7, 6, 8]);
-    assert_eq!(wgsl.matches("material_constant(2u)").count(), 1, "{wgsl}");
-    assert!(wgsl.contains("material_constant(4u).xyz"), "{wgsl}");
+    assert_eq!(generated.values, [1, 4, 5, 7, 6, 8]);
+    assert_eq!(wgsl.matches("material_value(2u)").count(), 1, "{wgsl}");
+    assert!(wgsl.contains("material_value(4u).xyz"), "{wgsl}");
     assert!(wgsl.contains("surface.emissive = v"), "{wgsl}");
     validate(wgsl).unwrap();
 }
@@ -164,9 +164,9 @@ fn only_a_material_of_its_surface_uv_is_baked() {
     // The base colour and the roughness read the uv, the glow does not.
     assert_eq!(plan.sizes, [BAKE_SIZE, BAKE_SIZE, 1]);
 
-    let constant = vec![1, 4, 5, 5, 7, 7, 6, 8];
+    let value = vec![1, 4, 5, 5, 7, 7, 6, 8];
     assert_eq!(
-        bake_plan(&exprs, &constant, |_| None).unwrap().sizes,
+        bake_plan(&exprs, &value, |_| None).unwrap().sizes,
         [1, 1, 1]
     );
 
@@ -228,7 +228,7 @@ fn only_an_expensive_material_is_worth_a_bake() {
 
     // Of a single value it is the same everywhere.
     let mut single = exprs.clone();
-    single[0] = Expr::Constant(ConstantKind::Vec3);
+    single[0] = Expr::Value(ValueKind::Vec3);
     let single = plan(&single, &fields);
     assert_eq!(single.cost, PixelWork::NONE);
     assert!(!single.is_worth_it(&Prices::DESKTOP));
@@ -247,7 +247,7 @@ fn only_an_expensive_material_is_worth_a_bake() {
     assert!(image.saved(&Prices::DESKTOP) < 0.0);
 }
 
-/// A pattern of the uv as many texels fine as the constant it is
+/// A pattern of the uv as many texels fine as the value it is
 /// scaled by, where that is known.
 fn as_fine_as_its_scale(args: &[Fineness]) -> Fineness {
     match args[1].value() {
@@ -297,7 +297,7 @@ fn a_bake_is_as_large_as_its_finest_field_needs() {
     assert_eq!(scaled(&fields, Some(300.0)), [512, BAKE_MIN_SIZE, 1]);
 }
 
-/// A pattern which repeats every `x` of the first constant, at 4000
+/// A pattern which repeats every `x` of the first value, at 4000
 /// texels per unit.
 fn repeating(args: &[Fineness]) -> Fineness {
     match args[1].value() {
@@ -321,7 +321,7 @@ fn a_material_of_meters_is_baked_as_one_tile() {
     const REPEAT: &str = "fn repeat_it(v: vec3<f32>, p: f32) -> f32 { return fract(v.x / p); }";
     let exprs = vec![
         Expr::Input(ShadedInput::UvMeters),
-        Expr::Constant(ConstantKind::F32),
+        Expr::Value(ValueKind::F32),
         Expr::Call {
             name: "repeat_it",
             library: &[REPEAT],
@@ -329,7 +329,7 @@ fn a_material_of_meters_is_baked_as_one_tile() {
             fineness: repeating,
             cost: cheap,
         },
-        Expr::Constant(ConstantKind::F32),
+        Expr::Value(ValueKind::F32),
         Expr::Call {
             name: "repeat_it",
             library: &[REPEAT],
@@ -338,7 +338,7 @@ fn a_material_of_meters_is_baked_as_one_tile() {
             cost: cheap,
         },
         Expr::Input(ShadedInput::SurfaceUv),
-        Expr::Constant(ConstantKind::Vec3),
+        Expr::Value(ValueKind::Vec3),
     ];
     let plan = |fields: &[ExprId], periods: [Option<f32>; 2]| {
         bake_plan(&exprs, fields, |expr| match expr {
@@ -380,7 +380,7 @@ fn baked_materials_share_a_shader() {
     let settings = MaterialSettings::default();
     let baked = baked_material(&settings, BakeDomain::SurfaceUv);
     assert_eq!(baked.textures.len(), 3);
-    assert!(baked.constants.is_empty());
+    assert!(baked.values.is_empty());
     assert_eq!(baked, *default_baked_material());
     validate(&baked.wgsl).unwrap();
     let masked = MaterialSettings {

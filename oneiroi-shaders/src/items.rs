@@ -37,14 +37,14 @@ impl PartialEq for DrawItem {
     }
 }
 
-/// A material of what is shown: its shader, and where its constants are.
+/// A material of what is shown: its shader, and where its values are.
 #[derive(Debug, Clone)]
 pub struct ItemMaterial {
     pub wgsl: Arc<str>,
     pub structure: u64,
     pub settings: MaterialSettings,
-    /// The outputs which are its constants, in the order it reads them.
-    pub constants: Vec<ContentKey>,
+    /// The outputs which are its values, in the order it reads them.
+    pub values: Vec<ContentKey>,
     /// The images it reads, in the order it reads them.
     pub textures: Box<[TextureDecl]>,
     /// Whether it is drawn baked, see
@@ -56,7 +56,7 @@ pub struct ItemMaterial {
 #[derive(Debug, Clone, Default)]
 pub struct DrawItems {
     pub drawn: Vec<DrawItem>,
-    /// See [`DrawItem::material`]. `None` where not all of the constants of
+    /// See [`DrawItem::material`]. `None` where not all of the values of
     /// one are there.
     pub materials: Vec<Option<ItemMaterial>>,
 }
@@ -75,8 +75,8 @@ impl DrawItems {
             .materials
             .iter()
             .map(|material| {
-                let constants = material
-                    .constants
+                let values = material
+                    .values
                     .iter()
                     .map(|&output| engine.output_key_at(instance, output as usize))
                     .collect::<Option<Vec<_>>>()?;
@@ -84,7 +84,7 @@ impl DrawItems {
                     wgsl: material.wgsl.clone(),
                     structure: material.structure,
                     settings: material.settings,
-                    constants,
+                    values,
                     textures: material.textures.clone(),
                     bake: material.bake,
                 })
@@ -120,13 +120,13 @@ impl DrawItems {
     /// Every value it is drawn from.
     pub fn keys(&self) -> impl Iterator<Item = ContentKey> {
         let shapes = self.drawn.iter().filter_map(|drawn| drawn.shape);
-        let constants = self.materials.iter().flatten();
+        let values = self.materials.iter().flatten();
         self.drawn
             .iter()
             .map(|drawn| drawn.key)
             .chain(shapes.flat_map(|(elements, groups)| [elements, groups]))
             .chain(self.drawn.iter().filter_map(|drawn| drawn.total))
-            .chain(constants.flat_map(|material| material.constants.iter().copied()))
+            .chain(values.flat_map(|material| material.values.iter().copied()))
     }
 }
 

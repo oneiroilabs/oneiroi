@@ -9,8 +9,8 @@ use std::{
 
 use oneiroi_document::examples;
 pub use oneiroi_document::{
-    Component, CurveDrawing, Edit, Fields, GraphEntry, NEW_PORT, NodeView, PaletteEntry, PinType,
-    PortView, Side, Target, components, format_value, parse_value, parse_word,
+    Component, CurveDrawing, Edit, Fields, GraphEntry, NEW_PORT, NodeInfo, PaletteEntry, PinInfo,
+    PinType, Side, Target, components, format_value, parse_value, parse_word,
 };
 use oneiroi_graph::{FileError, Graph, Input, Library, NodeId, Value};
 
@@ -527,7 +527,7 @@ mod tests {
         let (mut document, [_, _, sweep, _]) = meshed();
         let texture = document.add_node("material.texture", [0.0, 0.0]);
         let tip = |document: &Document, node, name: &str| {
-            let view = document.view(node).unwrap();
+            let view = document.info(node).unwrap();
             let port = view.inputs.iter().find(|port| port.name == name).unwrap();
             document.input_tip(port)
         };
@@ -604,7 +604,7 @@ mod tests {
         let math = document.add_node("value.math", [0.0, 0.0]);
         // The pin takes a number or a number per pixel, and what is typed in
         // is a number.
-        let a = document.view(math).unwrap().inputs[0].clone();
+        let a = document.info(math).unwrap().inputs[0].clone();
         assert!(matches!(a.ty, PinType::Trait(_)));
         assert_eq!(a.typed(), Some(f32::INFO));
         assert_eq!(document.input_text(math, "a").unwrap(), ("0".into(), true));
@@ -655,7 +655,7 @@ mod tests {
                 .unwrap();
             // The constants of three words.
             let mut colors = Vec::new();
-            for &key in &material.constants {
+            for &key in &material.values {
                 let words = session.engine_mut().fetch_key::<u32>(key).unwrap();
                 if let [x, y, z] = *words {
                     colors.push(Vec3::new(
@@ -1059,7 +1059,7 @@ mod tests {
             .unwrap()
             .clone();
         let used = document.add(entry.kind, [0.0, 0.0]);
-        let view = document.view(used).unwrap();
+        let view = document.info(used).unwrap();
         assert_eq!((view.title.as_str(), view.known), ("graph", true));
         assert_eq!(view.inputs[0].name, "radius");
         assert_eq!(view.outputs[0].ty.name(), "circle");
@@ -1225,7 +1225,7 @@ mod tests {
             message,
             "in `graph`, Spine of Sweep needs something linked to it"
         );
-        assert!(!document.view(used).unwrap().known);
+        assert!(!document.info(used).unwrap().known);
 
         // Everything else keeps working.
         document.set_display(Some(sweep));
@@ -1292,7 +1292,7 @@ mod tests {
             .find(|(_, node)| node.kind == NodeKind::Graph("cherry tree".into()))
             .unwrap()
             .0;
-        let outputs = &document.view(tree).unwrap().outputs;
+        let outputs = &document.info(tree).unwrap().outputs;
         assert_eq!(outputs.len(), 1, "{outputs:?}");
         assert_eq!(outputs[0].name, "tree");
         // Every part of it is drawn: 7 of the cherries and 9 of the
@@ -1320,7 +1320,7 @@ mod tests {
         let unknown = graph.add("someone_elses.node");
         graph.connect(curve, "segments", unknown, "curve").unwrap();
         let loaded = Document::new(graph);
-        let view = loaded.view(unknown).unwrap();
+        let view = loaded.info(unknown).unwrap();
         assert!(!view.known);
         assert_eq!(view.inputs[0].name, "curve");
     }
@@ -1432,7 +1432,7 @@ mod tests {
         let input = document.add(NodeKind::Input, [0.0, 0.0]);
         assert!(
             document
-                .view(input)
+                .info(input)
                 .unwrap()
                 .outputs
                 .iter()
@@ -1695,7 +1695,7 @@ mod tests {
         let [curve, circle, _] = nodes(&document);
         let join = document.add(NodeKind::Join, [0.0, 0.0]);
         let names = |document: &Document| -> Vec<String> {
-            let view = document.view(join).unwrap();
+            let view = document.info(join).unwrap();
             view.inputs.iter().map(|port| port.name.clone()).collect()
         };
         assert_eq!(names(&document), [NEW_PORT]);
@@ -1704,7 +1704,7 @@ mod tests {
         assert!(document.connect(curve, "segments", join, NEW_PORT));
         assert_eq!(names(&document), ["1", "2", NEW_PORT]);
         // The output is what the parts are: curves, a list of them.
-        let view = document.view(join).unwrap();
+        let view = document.info(join).unwrap();
         assert_eq!(document.kinds(&view.outputs[0]), [Kind::Curve]);
         assert_eq!(view.outputs[0].cardinality, Cardinality::Grouped);
         assert!(
@@ -1722,7 +1722,7 @@ mod tests {
             panic!("curves and circles can be drawn");
         };
         assert_eq!(drawn.len(), 2);
-        assert_eq!(document.view(join).unwrap().outputs[0].ty, PinType::Unknown);
+        assert_eq!(document.info(join).unwrap().outputs[0].ty, PinType::Unknown);
 
         // Moved to the front and taken out again, the others close up.
         document.move_input(join, "3", -2);

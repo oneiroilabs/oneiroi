@@ -112,7 +112,7 @@ and in what artists read.
 | Merge | Store outer places and the places in them as one list |
 | Section | Up to 2048 rows of a block which follow each other |
 | Unit | A section in one place |
-| Cluster | 64 rows which follow each other, with a sphere around them |
+| Cluster | 64 rows or 64 units which follow each other, with a sphere around them |
 | Packet | Up to 64 references which one workgroup culls |
 | Distribute | Say how points are spread over a shape, without making them |
 | Scattered | References on distributed points, made by each view for itself |

@@ -3,13 +3,13 @@
 use std::time::Instant;
 
 use oneiroi_core::{node::Cardinality, program::Program, types::TypeInfo};
-use oneiroi_graph::{Carried, Context, Graph, GraphParam, Input, JOINED, NodeId, NodeKind};
+use oneiroi_graph::{Context, Graph, GraphParam, Input, JOINED, Member, NodeId, NodeKind};
 use oneiroi_nodes::meta::{Kind, KindText, Quantity, TypeMeta, label_of, markdown};
 
 use crate::{
-    Host, NEW_PORT, NodeView, PinType, PortView, Side,
+    Host, NEW_PORT, NodeInfo, PinInfo, PinType, Side,
+    info::{new_port, one_for_each_name},
     values::value_words,
-    view::{new_port, one_for_each_name},
 };
 
 use super::Document;
@@ -28,9 +28,9 @@ impl<H: Host> Document<H> {
     }
 
     /// The kinds of what a pin carries, or takes.
-    pub fn kinds(&self, port: &PortView) -> Vec<Kind> {
-        if !port.parts.is_empty() {
-            let kinds = port.parts.iter().map(|part| self.type_meta(&part.ty));
+    pub fn kinds(&self, port: &PinInfo) -> Vec<Kind> {
+        if !port.members.is_empty() {
+            let kinds = port.members.iter().map(|member| self.type_meta(&member.ty));
             return kinds.map_while(|meta| Some(meta?.kind)).collect();
         }
         match port.ty {
@@ -54,29 +54,29 @@ impl<H: Host> Document<H> {
     }
 
     /// What a pin carries, as people see it.
-    pub fn kind_text(&self, port: &PortView) -> KindText {
+    pub fn kind_text(&self, port: &PinInfo) -> KindText {
         Kind::text_of(&self.kinds(port))
     }
 
     /// Node `id` of the open graph as it is shown: its pins, and what they
     /// are called and do.
-    pub fn view(&self, id: NodeId) -> Option<&NodeView> {
-        let views = self.views.get_or_init(|| {
+    pub fn info(&self, id: NodeId) -> Option<&NodeInfo> {
+        let infos = self.infos.get_or_init(|| {
             let ids = self.graph().nodes().map(|(id, _)| id);
-            ids.filter_map(|id| Some((id, self.make_view(id)?)))
+            ids.filter_map(|id| Some((id, self.make_info(id)?)))
                 .collect()
         });
-        views.get(&id)
+        infos.get(&id)
     }
 
-    pub(super) fn make_view(&self, id: NodeId) -> Option<NodeView> {
-        let mut view = self.pins(id)?;
+    pub(super) fn make_info(&self, id: NodeId) -> Option<NodeInfo> {
+        let mut info = self.pins(id)?;
         let graph = self.graph();
         let kind = &graph.node(id)?.kind;
-        view.doc = self.node_doc(kind);
+        info.doc = self.node_doc(kind);
         for (side, ports) in [
-            (Side::Input, &mut view.inputs),
-            (Side::Output, &mut view.outputs),
+            (Side::Input, &mut info.inputs),
+            (Side::Output, &mut info.outputs),
         ] {
             for port in ports {
                 (port.label, port.doc) = self.port_text(graph, id, side, &port.name, 0);
@@ -86,7 +86,7 @@ impl<H: Host> Document<H> {
                 }
             }
         }
-        Some(view)
+        Some(info)
     }
 
     /// What `port` of node `id` of the open graph is called.
@@ -229,15 +229,15 @@ impl<H: Host> Document<H> {
                 )
             }
             NodeKind::Input | NodeKind::Output => (label_of(port), String::new()),
-            // A part is called after what is linked to it.
+            // A member is called after what is linked to it.
             NodeKind::Join => match side {
-                Side::Output => ("Joined".into(), "All parts, one after the other.".into()),
+                Side::Output => ("Joined".into(), "All members, one after the other.".into()),
                 Side::Input => {
                     let label = match node.inputs.get(port) {
                         Some(Input::Link { node, output, .. }) => {
                             let source = self
                                 .pins(*node)
-                                .map_or_else(|| label_of(output), |view| view.title);
+                                .map_or_else(|| label_of(output), |info| info.title);
                             format!("{port}. {source}: {}", label_of(output))
                         }
                         _ => label_of(port),
@@ -297,13 +297,13 @@ impl<H: Host> Document<H> {
 
     /// A parameter of the open graph as a port: of its own type, or of the
     /// type of the first port it is linked to.
-    pub(super) fn param_view(&self, param: &GraphParam) -> PortView {
+    pub(super) fn param_info(&self, param: &GraphParam) -> PinInfo {
         let source = self
             .graph()
             .param_source(&param.name)
             .and_then(|(node, port)| {
-                let view = self.pins(node)?;
-                view.inputs.into_iter().find(|input| input.name == port)
+                let info = self.pins(node)?;
+                info.inputs.into_iter().find(|input| input.name == port)
             });
         let ty = match &param.ty {
             Some(name) => self
@@ -325,36 +325,38 @@ impl<H: Host> Document<H> {
             .cardinality
             .or(source.as_ref().map(|port| port.cardinality))
             .unwrap_or(Cardinality::Many);
-        PortView {
+        PinInfo {
             default,
             choices: source.map(|port| port.choices).unwrap_or_default(),
-            ..PortView::new(param.name.clone(), ty, cardinality)
+            ..PinInfo::new(param.name.clone(), ty, cardinality)
         }
     }
 
     /// The pins of node `id` of the open graph, without their text.
-    fn pins(&self, id: NodeId) -> Option<NodeView> {
-        let mut view = self.declared_pins(id)?;
+    fn pins(&self, id: NodeId) -> Option<NodeInfo> {
+        let mut info = self.declared_pins(id)?;
         if self.graph().output_node() == Some(id) {
-            for (pin, output) in view.inputs.iter_mut().zip(self.graph().outputs()) {
-                pin.parts = self.carried(output.node, &output.output).to_vec();
+            for (pin, output) in info.inputs.iter_mut().zip(self.graph().outputs()) {
+                pin.members = self.carried(output.node, &output.output).to_vec();
             }
         }
-        for pin in &mut view.outputs {
-            pin.parts = self.carried(id, &pin.name).to_vec();
+        for pin in &mut info.outputs {
+            pin.members = self.carried(id, &pin.name).to_vec();
             // A node which takes any shape gives what it was given.
-            match &pin.parts[..] {
+            match &pin.members[..] {
                 [] => {}
-                [part] => (pin.ty, pin.cardinality) = (PinType::Exact(part.ty), part.cardinality),
+                [member] => {
+                    (pin.ty, pin.cardinality) = (PinType::Exact(member.ty), member.cardinality)
+                }
                 _ => pin.ty = PinType::Unknown,
             }
         }
-        Some(view)
+        Some(info)
     }
 
     /// What `output` of `node` carries, nothing if the graph does not run that
     /// far.
-    pub(super) fn carried(&self, node: NodeId, output: &str) -> &[Carried] {
+    pub(super) fn carried(&self, node: NodeId, output: &str) -> &[Member] {
         let carried = self.carried.get_or_init(|| {
             let start = Instant::now();
             let carried = self.host.programs(|programs| {
@@ -370,11 +372,11 @@ impl<H: Host> Document<H> {
         carried
             .get(&node)
             .and_then(|outputs| outputs.iter().find(|(name, _)| name == output))
-            .map_or(&[], |(_, parts)| parts)
+            .map_or(&[], |(_, members)| members)
     }
 
     /// The pins of a node by what it says of itself, wherever it is used.
-    fn declared_pins(&self, id: NodeId) -> Option<NodeView> {
+    fn declared_pins(&self, id: NodeId) -> Option<NodeInfo> {
         let node = self.graph().node(id)?;
         let name = match &node.kind {
             NodeKind::Node(id) | NodeKind::Graph(id) => id.as_str(),
@@ -392,10 +394,10 @@ impl<H: Host> Document<H> {
                     .graph()
                     .params()
                     .iter()
-                    .map(|param| self.param_view(param))
+                    .map(|param| self.param_info(param))
                     .chain([new_port()])
                     .collect();
-                return Some(NodeView {
+                return Some(NodeInfo {
                     title: custom.unwrap_or_else(|| name.into()),
                     doc: String::new(),
                     inputs: Vec::new(),
@@ -409,10 +411,10 @@ impl<H: Host> Document<H> {
                     .outputs()
                     .iter()
                     // It takes any type.
-                    .map(|output| PortView::new(&*output.name, PinType::Unknown, Cardinality::Many))
+                    .map(|output| PinInfo::new(&*output.name, PinType::Unknown, Cardinality::Many))
                     .chain([new_port()])
                     .collect();
-                return Some(NodeView {
+                return Some(NodeInfo {
                     title: custom.unwrap_or_else(|| name.into()),
                     doc: String::new(),
                     inputs,
@@ -430,14 +432,14 @@ impl<H: Host> Document<H> {
         if let NodeKind::Graph(graph) = &node.kind
             && let Some(program) = self.programs.get(graph)
         {
-            let view = |program: &Program| NodeView {
+            let info = |program: &Program| NodeInfo {
                 title: custom.unwrap_or_else(|| graph.clone()),
                 doc: String::new(),
                 inputs: program
                     .visible_params()
-                    .map(|param| PortView {
+                    .map(|param| PinInfo {
                         default: param.default.to_vec(),
-                        ..PortView::new(
+                        ..PinInfo::new(
                             param.name.clone(),
                             PinType::Exact(program.slot(param.slot).ty),
                             program.slot(param.slot).cardinality,
@@ -445,7 +447,7 @@ impl<H: Host> Document<H> {
                     })
                     .collect(),
                 outputs: one_for_each_name(program.visible_outputs().map(|output| {
-                    PortView::new(
+                    PinInfo::new(
                         output.name.clone(),
                         PinType::Exact(program.slot(output.slot).ty),
                         program.slot(output.slot).cardinality,
@@ -453,12 +455,12 @@ impl<H: Host> Document<H> {
                 })),
                 known: true,
             };
-            return Some(self.host.programs(|programs| view(programs.get(*program))));
+            return Some(self.host.programs(|programs| info(programs.get(*program))));
         }
         let is_graph = matches!(node.kind, NodeKind::Graph(_));
 
         if let Some(generic) = self.registry.generic(name).filter(|_| !is_graph) {
-            let port = |port: &oneiroi_core::node::GenericPort| PortView {
+            let port = |port: &oneiroi_core::node::GenericPort| PinInfo {
                 default: port.default.words().into(),
                 required: port.is_required(),
                 default_ty: port
@@ -470,9 +472,9 @@ impl<H: Host> Document<H> {
                     .iter()
                     .map(|choice| choice.to_string())
                     .collect(),
-                ..PortView::new(port.name, port.ty.into(), port.cardinality)
+                ..PinInfo::new(port.name, port.ty.into(), port.cardinality)
             };
-            return Some(NodeView {
+            return Some(NodeInfo {
                 title: custom.unwrap_or_else(|| self.label(generic.id)),
                 doc: String::new(),
                 inputs: generic.inputs.iter().map(port).collect(),
@@ -481,7 +483,7 @@ impl<H: Host> Document<H> {
             });
         }
         if let Some(def) = self.registry.get(name).filter(|_| !is_graph) {
-            let port = |port: &oneiroi_core::node::PortDecl| PortView {
+            let port = |port: &oneiroi_core::node::PortDecl| PinInfo {
                 default: port.default.words().into(),
                 required: port.default.is_none(),
                 choices: port
@@ -489,9 +491,9 @@ impl<H: Host> Document<H> {
                     .iter()
                     .map(|choice| choice.to_string())
                     .collect(),
-                ..PortView::new(port.name, PinType::Exact(port.ty), port.cardinality)
+                ..PinInfo::new(port.name, PinType::Exact(port.ty), port.cardinality)
             };
-            return Some(NodeView {
+            return Some(NodeInfo {
                 title: custom.unwrap_or_else(|| self.label(def.id)),
                 doc: String::new(),
                 inputs: def.inputs.iter().map(port).collect(),
@@ -502,7 +504,7 @@ impl<H: Host> Document<H> {
 
         // Show what the file says about a node of an unknown type, so its links stay
         // visible and nothing is lost.
-        let unknown = |name: &str| PortView::new(name, PinType::Unknown, Cardinality::Many);
+        let unknown = |name: &str| PinInfo::new(name, PinType::Unknown, Cardinality::Many);
         let mut outputs: Vec<String> = self
             .graph()
             .nodes()
@@ -514,7 +516,7 @@ impl<H: Host> Document<H> {
             .collect();
         outputs.sort();
         outputs.dedup();
-        Some(NodeView {
+        Some(NodeInfo {
             title: custom.unwrap_or_else(|| name.into()),
             doc: String::new(),
             inputs: node.inputs.keys().map(|name| unknown(name)).collect(),
@@ -523,10 +525,10 @@ impl<H: Host> Document<H> {
         })
     }
 
-    /// The pins of a join: a part for each link, in their order, and a new
+    /// The pins of a join: a member for each link, in their order, and a new
     /// one after them. Each shows what is linked to it, and the output what
-    /// the first part is.
-    fn join_pins(&self, id: NodeId, title: String) -> NodeView {
+    /// the first member is.
+    fn join_pins(&self, id: NodeId, title: String) -> NodeInfo {
         let graph = self.graph();
         let source = |input: &Input| match input {
             Input::Link { node, output, .. } => self
@@ -536,12 +538,12 @@ impl<H: Host> Document<H> {
                 .find(|port| port.name == *output),
             _ => None,
         };
-        let parts: Vec<PortView> = graph
+        let members: Vec<PinInfo> = graph
             .join_inputs(id)
             .into_iter()
             .map(|(name, input)| {
                 let source = source(input);
-                PortView::new(
+                PinInfo::new(
                     name,
                     source.as_ref().map_or(PinType::Unknown, |port| port.ty),
                     source
@@ -552,28 +554,28 @@ impl<H: Host> Document<H> {
             .collect();
         // Parts of several types are a value of all of them, which nothing
         // tells about but what comes of it.
-        let ty = match parts.first().map(|part| part.ty) {
-            Some(first) if parts.iter().all(|part| part.ty == first) => first,
+        let ty = match members.first().map(|member| member.ty) {
+            Some(first) if members.iter().all(|member| member.ty == first) => first,
             _ => PinType::Unknown,
         };
-        let joined = PortView::new(
+        let joined = PinInfo::new(
             JOINED,
             ty,
             match ty {
                 PinType::Exact(ty) if ty.composite => Cardinality::Grouped,
-                _ if parts
+                _ if members
                     .iter()
-                    .any(|part| part.cardinality == Cardinality::Grouped) =>
+                    .any(|member| member.cardinality == Cardinality::Grouped) =>
                 {
                     Cardinality::Grouped
                 }
                 _ => Cardinality::Many,
             },
         );
-        NodeView {
+        NodeInfo {
             title,
             doc: String::new(),
-            inputs: parts.into_iter().chain([new_port()]).collect(),
+            inputs: members.into_iter().chain([new_port()]).collect(),
             outputs: vec![joined],
             known: true,
         }

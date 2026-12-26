@@ -14,13 +14,13 @@ fn cs_outer(
     @builtin(local_invocation_index) lane: u32,
 ) {
     let index = (id.x + id.y * WORKGROUPS_PER_ROW) * 64u + lane;
-    if (index >= args.outer * args.inner_groups) {
+    if (index >= args.outer * args.inner_clusters) {
         return;
     }
-    let outer = index / args.inner_groups;
-    let group = index - outer * args.inner_groups;
+    let outer = index / args.inner_clusters;
+    let cluster = index - outer * args.inner_clusters;
     let place = outer_place(outer);
-    let around = clusters[args.clusters + args.chunks.count + group];
+    let around = clusters[args.clusters + args.sections.count + cluster];
     let seen = cluster_seen(cluster_at(around, place));
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
         return;
@@ -28,7 +28,7 @@ fn cs_outer(
     let at = atomicAdd(&work.outer_seen, 1u);
     if (at < args.outer_room) {
         work.list[args.outer_list + at] = index;
-        atomicAdd(&work.outer_units, min(args.inner_units - group * 64u, 64u));
+        atomicAdd(&work.outer_units, min(args.inner_units - cluster * 64u, 64u));
         ask_for(at + 1u);
     }
 }
@@ -62,14 +62,14 @@ fn cs_open(
         return;
     }
     let index = work.list[args.outer_list + entry];
-    let outer = index / args.inner_groups;
-    let within = (index - outer * args.inner_groups) * 64u + lane;
+    let outer = index / args.inner_clusters;
+    let within = (index - outer * args.inner_clusters) * 64u + lane;
     if (within >= args.inner_units) {
         return;
     }
-    let inner = within / args.chunks.count;
-    let chunk = within - inner * args.chunks.count;
-    let seen = cluster_seen(cluster_at(clusters[args.clusters + chunk], place_at(outer, inner)));
+    let inner = within / args.sections.count;
+    let section = within - inner * args.sections.count;
+    let seen = cluster_seen(cluster_at(clusters[args.clusters + section], place_at(outer, inner)));
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
         return;
     }

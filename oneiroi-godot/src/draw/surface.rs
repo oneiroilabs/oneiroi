@@ -430,7 +430,7 @@ impl Surface {
     /// Whether it has anything to do in `step`.
     pub fn has(&self, step: Step) -> bool {
         match step {
-            Step::Clusters | Step::Chunks | Step::Groups => {
+            Step::Clusters | Step::Sections | Step::InnerClusters => {
                 self.blocks.as_ref().is_some_and(Blocks::is_new)
             }
             Step::Elements | Step::CellsArgs | Step::Cells | Step::TilesArgs => {
@@ -453,8 +453,8 @@ impl Surface {
         self.blocks.as_ref()?;
         match step {
             Step::Clusters => Some(BlockStep::Clusters),
-            Step::Chunks => Some(BlockStep::Chunks),
-            Step::Groups => Some(BlockStep::Groups),
+            Step::Sections => Some(BlockStep::Sections),
+            Step::InnerClusters => Some(BlockStep::InnerClusters),
             Step::Elements => Some(BlockStep::Outer),
             Step::Cells => Some(BlockStep::Open),
             Step::TilesArgs => Some(BlockStep::Fit),
@@ -497,7 +497,7 @@ impl Surface {
             }
         };
         match step {
-            Step::Clusters | Step::Chunks | Step::Groups | Step::Spread => {}
+            Step::Clusters | Step::Sections | Step::InnerClusters | Step::Spread => {}
             Step::Elements => make(rd, 0),
             Step::CellsArgs => make(rd, 1),
             Step::Cells => make(rd, 2),
@@ -551,8 +551,8 @@ impl Surface {
             }
             Step::Pieces => (buffers.work, buffers.work_dispatch, LOD_BUCKETS, 3),
             Step::Split | Step::Look => (buffers.views, buffers.dispatch, 0, LOD_VIEWS_WORDS),
-            Step::Chunks
-            | Step::Groups
+            Step::Sections
+            | Step::InnerClusters
             | Step::Elements
             | Step::CellsArgs
             | Step::TilesArgs
@@ -609,10 +609,10 @@ impl Surface {
 /// What finds the pieces of surfaces, one after the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
-    /// What is around a block and its chunks, once.
+    /// What is around a block and its sections, once.
     Clusters,
-    Chunks,
-    Groups,
+    Sections,
+    InnerClusters,
     /// Makes copies on points, up to `Cull`, which it does as well. Those which are places
     /// of a block are found beside it.
     Elements,
@@ -637,8 +637,8 @@ pub(super) enum Step {
 pub(super) const STEPS: [&[Step]; 7] = [
     &[
         Step::Clusters,
-        Step::Chunks,
-        Step::Groups,
+        Step::Sections,
+        Step::InnerClusters,
         Step::Elements,
         Step::CellsArgs,
     ],

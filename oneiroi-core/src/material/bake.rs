@@ -312,7 +312,7 @@ impl BakePlan {
 /// or none anything but its UV in meters, and all of those repeat. Then
 /// how large its images are: each as large as the finest field in it
 /// needs, a texel where all its fields are single values. `value` gives
-/// what lowering knows of the constant expressions.
+/// what lowering knows of the value expressions.
 pub fn bake_plan(
     exprs: &[Expr],
     fields: &[ExprId],
@@ -337,7 +337,7 @@ pub fn bake_plan(
                 | ShadedInput::Instance
                 | ShadedInput::InstancePosition,
             ) => (only(false, false, true), Fineness::UNKNOWN),
-            Expr::Constant(_) => (
+            Expr::Value(_) => (
                 Reads::default(),
                 Fineness::single(value(at as ExprId).map_or(Known::No, Known::Value)),
             ),
@@ -440,7 +440,7 @@ fn cost(exprs: &[Expr], fields: &[ExprId], reads: &[Reads], fine: &[Fineness]) -
             continue;
         }
         let here = match expr {
-            Expr::Input(_) | Expr::Constant(_) | Expr::Literal(_) => PixelWork::NONE,
+            Expr::Input(_) | Expr::Value(_) | Expr::Literal(_) => PixelWork::NONE,
             Expr::Call { args: of, cost, .. } => {
                 args.clear();
                 for arg in of {
@@ -490,7 +490,7 @@ impl Reads {
 }
 
 /// The fragment entry points of the bake shader of a material, behind its
-/// WGSL with the constants and images it reads around it: each draws the
+/// WGSL with the values and images it reads around it: each draws the
 /// fields of one [`BakeImage`] where the patch is at the texel, and where
 /// a tile of [`BakePlan::period`] meters is, which the host gives as
 /// `fn bake_period() -> f32`. With the vertex stage `vs_bake`, a triangle
@@ -560,7 +560,7 @@ pub fn baked_textures() -> [TextureDecl; 3] {
 }
 
 /// Where a baked material of [`BakeDomain::Meters`] reads its tile: its
-/// UV in meters over the period, its only constant.
+/// UV in meters over the period, its only value.
 const BAKED_TILE_WGSL: &str = "
 fn baked_tile(meters: vec3<f32>, period: f32) -> vec3<f32> {
     return meters / period;
@@ -570,7 +570,7 @@ fn baked_tile(meters: vec3<f32>, period: f32) -> vec3<f32> {
 /// The material every baked material of `settings` and `domain` is drawn
 /// with: its three images read where on the patch the pixel is, nothing
 /// else. Compiled up front like the standard material. One of
-/// [`BakeDomain::Meters`] reads one constant, the period of its tile.
+/// [`BakeDomain::Meters`] reads one value, the period of its tile.
 pub fn baked_material(settings: &MaterialSettings, domain: BakeDomain) -> Generated {
     let (mut exprs, sampler_index) = match domain {
         // Clamped, so the edge of a patch never reads the other side of it.
@@ -581,7 +581,7 @@ pub fn baked_material(settings: &MaterialSettings, domain: BakeDomain) -> Genera
         BakeDomain::Meters => (
             vec![
                 Expr::Input(ShadedInput::UvMeters),
-                Expr::Constant(super::ConstantKind::F32),
+                Expr::Value(super::ValueKind::F32),
                 Expr::Call {
                     name: "baked_tile",
                     library: &[BAKED_TILE_WGSL],

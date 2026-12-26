@@ -11,7 +11,7 @@ use oneiroi_shaders::{DrawArgs, LodColors, LodMethod, QUAD_BINDING, draws_quads}
 use super::{
     AutoDetail, DrawStage, DrawView,
     bound::whole,
-    copies::{Copied, Copies, CopyBindings, OwnLooks, Places},
+    copies::{Copied, Copies, CopyBindings, OwnValuesTable, Places},
     grids::{grids_of, most_looked_at},
     lod::ViewPrepass,
     material::UsedMaterial,
@@ -51,7 +51,7 @@ pub enum DrawSource<'a> {
     Copies(Copies<'a>),
     /// Copies of a shape on points spread over another, whose drawable has
     /// [`Drawable::scatter`]. Every view makes its own, as many as can be
-    /// seen and the budget allows, and draws them like [`Self::Copies`].
+    /// seen and its room allows, and draws them like [`Self::Copies`].
     Scattered(Scattered<'a>),
     /// Many values in places of their own, of a drawable which is
     /// [`Drawable::placed`].
@@ -84,8 +84,8 @@ pub(super) struct Preparing<'a> {
     /// Seen from where what is drawn is itself: its `view_projection` has
     /// `world` in it already, and its light is turned back.
     pub(super) view: &'a DrawView,
-    /// See [`Places::looks`].
-    pub(super) looks: OwnLooks<'a>,
+    /// See [`Places::own_values`].
+    pub(super) own_values: OwnValuesTable<'a>,
 }
 
 /// `view` as it is seen from where what is drawn is itself.
@@ -169,13 +169,13 @@ impl DrawStage {
             target_size,
             drawable: drawable.drawn(),
             view: seen,
-            looks: match &source {
-                DrawSource::Places(places) => OwnLooks {
-                    constants: places.looks,
+            own_values: match &source {
+                DrawSource::Places(places) => OwnValuesTable {
+                    values: places.own_values,
                     images: places.images,
                 },
                 DrawSource::Elements(..) | DrawSource::Copies(_) | DrawSource::Scattered(_) => {
-                    OwnLooks::default()
+                    OwnValuesTable::default()
                 }
             },
         };

@@ -12,7 +12,7 @@ use oneiroi_nodes::{
 };
 
 use crate::{
-    CurveDrawing, Host, PinType, PortView, Target,
+    CurveDrawing, Host, PinInfo, PinType, Target,
     values::{components, short_number, value_words},
 };
 
@@ -75,8 +75,8 @@ impl<H: Host> Document<H> {
     /// a single curve, and nothing is linked to it or drawn there yet.
     pub fn can_draw_curve(&self, node: NodeId, input: &str) -> bool {
         let Some(port) = self
-            .view(node)
-            .and_then(|view| view.inputs.iter().find(|port| port.name == input))
+            .info(node)
+            .and_then(|info| info.inputs.iter().find(|port| port.name == input))
         else {
             return false;
         };
@@ -168,7 +168,7 @@ impl<H: Host> Document<H> {
         let stored = &self.graph().node(node)?.inputs;
         let mut inputs = GizmoInputs::new();
         let mut linked = Vec::new();
-        for port in &self.view(node)?.inputs {
+        for port in &self.info(node)?.inputs {
             let words = match stored.get(&port.name) {
                 Some(Input::Value(value)) => value_words(value),
                 None => port.default.clone(),
@@ -226,7 +226,7 @@ impl<H: Host> Document<H> {
             Some(Input::Inline(_) | Input::Link { each: true, .. }) => return None,
             Some(Input::Link { node, output, .. }) => (*node, output),
         };
-        let ty = self.input_view(node, port)?.typed()?;
+        let ty = self.input_info(node, port)?.typed()?;
         let kind = &self.graph().node(from)?.kind;
         let is = |id: &str| matches!(kind, NodeKind::Node(kind) if kind == id);
         if matches!(kind, NodeKind::Input) {
@@ -305,9 +305,9 @@ impl<H: Host> Document<H> {
         changed
     }
 
-    fn input_view(&self, node: NodeId, input: &str) -> Option<&PortView> {
-        let view = self.view(node)?;
-        view.inputs.iter().find(|port| port.name == input)
+    fn input_info(&self, node: NodeId, input: &str) -> Option<&PinInfo> {
+        let info = self.info(node)?;
+        info.inputs.iter().find(|port| port.name == input)
     }
 
     /// What `handle` of the gizmo of `node` changes, as it is now: a line of
@@ -317,7 +317,7 @@ impl<H: Host> Document<H> {
             return Vec::new();
         };
         let line = |edit: Edit| {
-            let port = self.input_view(node, edit.port)?;
+            let port = self.input_info(node, edit.port)?;
             let components = components(&port.typed()?)?;
             let first = handle.element * components.len();
             let words = edit.words.get(first..first + components.len())?;

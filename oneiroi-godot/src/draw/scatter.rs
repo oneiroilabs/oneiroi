@@ -26,9 +26,9 @@ use crate::device::{
 
 /// How many copies are made at most, for the camera and for the shadows. Those which are
 /// too many are left out far away first. Each takes about 200 bytes in all.
-pub(super) const BUDGETS: [u32; 2] = [1 << 17, 1 << 16];
+pub(super) const ROOMS: [u32; 2] = [1 << 17, 1 << 16];
 
-/// How many pixels apart the points of a level are where the level is gone, and as in all
+/// How many pixels apart the points of a tier are where the tier is gone, and as in all
 /// hosts.
 pub(super) const FADE: f32 = 6.0;
 
@@ -61,11 +61,11 @@ pub(super) fn passes(
     Ok([make(false)?, make(true)?])
 }
 
-/// How many rows there is room for within `budget`: a whole number of copies of `groups`
+/// How many rows there is room for within `room` rows: a whole number of copies of `groups`
 /// rows each, whose `slots` patches can all be drawn as one of `most` pieces.
-pub(super) fn rows(budget: u32, groups: u32, slots: u32, most: u32) -> u32 {
+pub(super) fn rows(room: u32, groups: u32, slots: u32, most: u32) -> u32 {
     let groups = groups.max(1);
-    budget.min(most / slots.max(1)) / groups * groups
+    room.min(most / slots.max(1)) / groups * groups
 }
 
 /// What the passes read and write besides what a surface has anyway.

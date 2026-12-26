@@ -4,7 +4,7 @@ use oneiroi_graph::{EditError, Input, Library, NodeId, NodeKind, history::Part};
 
 use crate::{
     Host, Side,
-    view::{name_after, unique},
+    info::{name_after, unique},
 };
 
 use super::Document;

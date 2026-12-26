@@ -20,7 +20,7 @@ takes as long to edit as one with ten thousand.
   camera, the density or the key of the value.
 - **Coarser is a subset of finer.** More density or coming closer only adds
   points, and none ever moves.
-- **Far away** the finest levels fade out. A new one grows in.
+- **Far away** the finest tiers fade out. A new one grows in.
 - **Even over the area:** a random point is kept by how much the patch is
   stretched there. A grid is not thinned that way, since it would get holes.
 - **The spacing of a grid** is even by default: the first cells of each patch
@@ -34,7 +34,7 @@ takes as long to edit as one with ten thousand.
 
 ## Limits on the GPU
 
-Each scattered value has a budget of 2^18 copies per view, and fewer for a
+Each scattered value has room for 2^18 copies per view, and fewer for a
 shape of many patches. Where more would be seen, the GPU raises the fade until
 they fit, without the CPU knowing. For a few frames, some copies may flicker.
 
@@ -53,7 +53,7 @@ again.
 | The same number of points in each tile | Far tiles would cost as much as near ones |
 | Working out rows in the vertex shader | The surface would be evaluated for every vertex |
 | A pipeline for each pair of surface and shape | One generator per surface and the usual draw per shape do it |
-| A budget from counts on the CPU | A readback |
+| Room from counts on the CPU | A readback |
 | A setting to store the copies | Never faster. Only a node which needs them as data should do it |
 | A limit on the depth of the tree | Cells which fit the patch to begin with keep it shallow |
 | One workgroup for a large cell | It looped over 4096 parts: 303 µs, and 6 with a workgroup for every 64 |
@@ -66,5 +66,5 @@ again.
   They are planned where they have a closed form. The inside of any free-form
   surface has none.
 - **Copies, curves and other scatters** to spread points on.
-- **Other shapes far away**, one budget for all scatters of a view, and settings
-  for budget and fade.
+- **Other shapes far away**, one room for all scatters of a view, and settings
+  for room and fade.

@@ -7,7 +7,7 @@ use godot::{
     register::info::{PropertyHint, PropertyHintInfo, PropertyInfo, PropertyUsageFlags},
 };
 use oneiroi::{graph::NodeId, material::IMAGE, nodes::curve::curve2d::INTERPOLATIONS};
-use oneiroi_document::{CurveDrawing, Document, Host, PortView, Target};
+use oneiroi_document::{CurveDrawing, Document, Host, PinInfo, Target};
 
 use super::{
     curve::{array_of, points_of},
@@ -72,7 +72,7 @@ const NO_CURVE: CurveDrawing = CurveDrawing {
 
 /// What nothing is linked to and somebody can type in.
 fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<Held>) {
-    let Some(view) = document.view(node) else {
+    let Some(view) = document.info(node) else {
         return Default::default();
     };
     let input = document.graph().input_nodes().any(|input| input == node);
@@ -86,11 +86,11 @@ fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<He
         *labels.entry(&port.label).or_default() += 1;
     }
     // Two inputs with the same label can still be told apart.
-    let name = |port: &PortView| match !port.label.is_empty() && labels[&*port.label] == 1 {
+    let name = |port: &PinInfo| match !port.label.is_empty() && labels[&*port.label] == 1 {
         true => port.label.replace('/', " "),
         false => port.name.clone(),
     };
-    let curve = |port: &PortView| {
+    let curve = |port: &PinInfo| {
         let drawing = document.curve_drawing(node, &port.name);
         if input || (drawing.is_none() && !document.can_draw_curve(node, &port.name)) {
             return None;
@@ -113,7 +113,7 @@ fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<He
                 .collect::<Vec<_>>(),
         )
     };
-    let entry = |port: &PortView| {
+    let entry = |port: &PinInfo| {
         if let Some(curve) = curve(port) {
             return Some(curve);
         }
@@ -128,7 +128,7 @@ fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<He
             _ => {
                 let words = document.words(&target)?;
                 let quantity = document.fields(&target).map(|fields| fields.quantity);
-                let param = Param::new(PortView {
+                let param = Param::new(PinInfo {
                     quantity: quantity.unwrap_or(port.quantity),
                     ..port.clone()
                 })?;
@@ -161,7 +161,7 @@ impl OneiroiNodeValues {
             graph: document.current().into(),
             node,
             title: document
-                .view(node)
+                .info(node)
                 .map_or_else(String::new, |view| view.title.clone()),
             entries,
             held,

@@ -1,6 +1,6 @@
 //! Copies of a shape on points spread over a surface are made by every
 //! view for itself, where they are drawn: the points the CPU spreads, as
-//! many as can be seen and the budget allows, and none out of view.
+//! many as can be seen and its room allows, and none out of view.
 //!
 //! This needs a graphics adapter. A software one is enough. Without any it
 //! passes without having checked anything, unless `ONEIROI_REQUIRE_GPU=1`.
@@ -235,9 +235,9 @@ impl Scene {
         camera
     }
 
-    /// Draws the copies from `camera` with `budget` rows and `fade`, and
+    /// Draws the copies from `camera` with `room` rows and `fade`, and
     /// what the view made of them.
-    fn draw(&self, renderer: &mut Renderer, camera: &OrbitCamera, budget: u32, fade: f32) -> Made {
+    fn draw(&self, renderer: &mut Renderer, camera: &OrbitCamera, room: u32, fade: f32) -> Made {
         let view = DrawView {
             view_projection: camera.view_projection(1.0),
             world: Affine3A::IDENTITY,
@@ -291,7 +291,7 @@ impl Scene {
                 quad: None,
                 slots: self.slots,
             },
-            budget,
+            room,
             fade,
             min_pixels: 0.0,
         };
@@ -557,8 +557,8 @@ fn copies_vary_by_the_hash_of_their_point() {
 }
 
 /// With less room than there are points to see, a view fades out its
-/// finest levels until the rest fits: it never makes more than the
-/// budget, and soon no more are wanted either. What it keeps are points
+/// finest tiers until the rest fits: it never makes more than the
+/// room, and soon no more are wanted either. What it keeps are points
 /// the CPU spreads, the same from frame to frame.
 #[test]
 fn a_view_keeps_to_its_budget() {
@@ -568,17 +568,15 @@ fn a_view_keeps_to_its_budget() {
     let mut renderer = without_mesh_shaders(&scene.device);
     let reference = scene.reference();
     let groups = scene.groups();
-    let budget = (reference.len() as u32 / 8) * groups;
+    let room = (reference.len() as u32 / 8) * groups;
     let camera = scene.camera();
     let mut last = Vec::new();
     let mut settled = None;
     for frame in 0..40 {
-        let made = scene.draw(&mut renderer, &camera, budget, 1.0);
-        assert!(made.rows.len() as u32 <= budget, "frame {frame}");
+        let made = scene.draw(&mut renderer, &camera, room, 1.0);
+        assert!(made.rows.len() as u32 <= room, "frame {frame}");
         let now = points(&scene, &made);
-        if made.wanted * groups <= budget
-            && now.len() == last.len()
-            && missing(&now, &last, 0.0) == 0
+        if made.wanted * groups <= room && now.len() == last.len() && missing(&now, &last, 0.0) == 0
         {
             settled = Some((frame, now));
             break;
@@ -586,7 +584,7 @@ fn a_view_keeps_to_its_budget() {
         last = now;
     }
     let Some((frame, kept)) = settled else {
-        panic!("the view never settled within its budget");
+        panic!("the view never settled within its room");
     };
     eprintln!(
         "settled after {frame} frames with {} of {} points",
@@ -621,9 +619,9 @@ fn nothing_is_made_out_of_view() {
     assert_eq!((made.rows.len(), made.wanted, made.drawn), (0, 0, 0));
 }
 
-/// Further away, the finest levels fade out: fewer points are made, and
+/// Further away, the finest tiers fade out: fewer points are made, and
 /// they are the ones made from closer, so nothing jumps around while the
-/// camera moves away. The copies of the last level grow in rather than
+/// camera moves away. The copies of the last tier grow in rather than
 /// pop.
 #[test]
 fn further_away_fewer_of_the_same_points_are_made() {
@@ -684,7 +682,7 @@ fn the_parts_of_a_large_cell_are_seen_on_their_own() {
     distinct.sort_unstable();
     distinct.dedup();
     assert_eq!(distinct.len(), points.len(), "every point made once");
-    // A tile for every 64 cells of every level, out to the finest, would
+    // A tile for every 64 cells of every tier, out to the finest, would
     // be over 87 thousand; this view needs about 1200, and 3700 if parts
     // out of view were not left out.
     assert!(made.tiles < 2000, "{} tiles", made.tiles);
@@ -724,7 +722,7 @@ fn a_copy_keeps_its_number_while_the_view_moves() {
                 lighting: Lighting::Unlit,
                 ..Default::default()
             },
-            constants: &[],
+            values: &[],
             images: &[],
         }),
     );

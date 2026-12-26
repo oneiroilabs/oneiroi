@@ -1,5 +1,5 @@
 //! Drawing with a material: its pipelines, compiled on another thread
-//! while the type is drawn without it, and its constants, read right in
+//! while the type is drawn without it, and its values, read right in
 //! the pages they are in.
 
 use std::{collections::HashMap, sync::Arc};
@@ -11,8 +11,8 @@ use oneiroi_core::{
     store::Location,
 };
 use oneiroi_shaders::{
-    IMAGE_SLOTS_BINDING, Images as Access, Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
-    MATERIAL_PAGE_SLOTS_BINDING,
+    IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
+    MATERIAL_PAGE_SLOTS_BINDING, OwnValues,
 };
 
 use super::{
@@ -30,9 +30,9 @@ pub struct SharedMaterial {
     pub wgsl: Arc<str>,
     pub structure: u64,
     pub settings: MaterialSettings,
-    /// How many constants and images it reads: where a shader finds its
+    /// How many values and images it reads: where a shader finds its
     /// images depends on both.
-    pub constants: u32,
+    pub values: u32,
     pub textures: u32,
 }
 
@@ -43,7 +43,7 @@ impl SharedMaterial {
             wgsl: material.wgsl.clone(),
             structure: material.structure,
             settings,
-            constants: material.constants.len() as u32,
+            values: material.values.len() as u32,
             textures: material.textures.len() as u32,
         }
     }
@@ -57,15 +57,15 @@ pub struct ViewMaterial<'a> {
     /// [`oneiroi_core::material::generate`].
     pub wgsl: &'a Arc<str>,
     /// Which materials share a shader: the same structure is the same
-    /// shader, whatever the constants.
+    /// shader, whatever the values.
     pub structure: u64,
     pub settings: MaterialSettings,
-    /// Where every constant the material reads is, in the order it reads
+    /// Where every value the material reads is, in the order it reads
     /// them: the buffer of its page and where in that page it is. Each is
     /// at most four words. The shader reads them right there, when it
-    /// draws: a constant which holds something else from one frame to the
+    /// draws: a value which holds something else from one frame to the
     /// next needs nothing but to be there.
-    pub constants: &'a [(&'a wgpu::Buffer, Location)],
+    pub values: &'a [(&'a wgpu::Buffer, Location)],
     /// The images it reads, in the order of its
     /// [textures](oneiroi_core::material::Generated::textures), of
     /// [`DrawStage::images`]. [`ImageId::CHECKER`] stands in for one which
@@ -79,7 +79,7 @@ pub(super) struct UsedMaterial {
     /// See [`reads_coordinates`].
     reads_coordinates: bool,
     pub(super) settings: MaterialSettings,
-    pub(super) constants: Vec<(wgpu::Buffer, Location)>,
+    pub(super) values: Vec<(wgpu::Buffer, Location)>,
     pub(super) images: Vec<ImageId>,
 }
 
@@ -88,20 +88,20 @@ pub(super) struct MaterialShape {
     wgsl: Arc<str>,
     structure: u64,
     settings: MaterialSettings,
-    constants: u32,
+    values: u32,
     textures: u32,
     /// What of it each value has of its own.
-    looks: Looks,
+    own_values: OwnValues,
 }
 
-/// The entry of a constant of a material in the table of a view, see
+/// The entry of a value of a material in the table of a view, see
 /// [`MATERIAL_BINDING`]: which page it is in, and the word it starts at. The
 /// entry of an image has where it is in the array of all images in its first
 /// word. Behind them is what each value has of its own, see
-/// [`OwnLooks`](super::copies::OwnLooks).
-pub(super) type ConstantRef = [u32; 4];
+/// [`OwnValuesTable`](super::copies::OwnValuesTable).
+pub(super) type ValueRef = [u32; 4];
 
-/// Every page constants of materials were read from, in the order they
+/// Every page values of materials were read from, in the order they
 /// were first, for the array of [`Access::Bindless`] in the group of
 /// all materials: it never forgets one, so where a page is in it never changes,
 /// and a bind group made before binds the same pages where they were.
@@ -137,15 +137,15 @@ pub(super) struct MaterialBindKey {
     pub(super) base: super::view::BindKey,
     pub(super) pipeline: MaterialKey,
     /// `None` for the depth of what is no mask, which reads neither
-    /// constants nor images.
+    /// values nor images.
     pub(super) read: Option<MaterialRead>,
 }
 
-/// What a material reads its constants and images from.
+/// What a material reads its values and images from.
 #[derive(PartialEq)]
 pub(super) struct MaterialRead {
     pub(super) table: wgpu::Buffer,
-    /// The pages of the constants and the images, only where they are bound
+    /// The pages of the values and the images, only where they are bound
     /// for each draw, see [`Access::Slots`].
     pub(super) pages: Vec<wgpu::Buffer>,
     pub(super) images: Vec<ImageId>,
@@ -158,7 +158,7 @@ pub(super) struct MaterialRead {
 pub(super) struct MaterialsKey {
     /// The version of the images.
     images: u64,
-    /// How many pages constants are read from: only ever more.
+    /// How many pages values are read from: only ever more.
     pages: usize,
 }
 
@@ -168,9 +168,9 @@ impl UsedMaterial {
             wgsl: self.wgsl.clone(),
             structure: self.structure,
             settings: self.settings,
-            constants: self.constants.len() as u32,
+            values: self.values.len() as u32,
             textures: self.images.len() as u32,
-            looks: Looks::Same,
+            own_values: OwnValues::Same,
         }
     }
 
@@ -182,10 +182,10 @@ impl UsedMaterial {
             self.reads_coordinates = reads_coordinates(material.wgsl);
         }
         self.settings = material.settings;
-        self.constants.clear();
-        self.constants.extend(
+        self.values.clear();
+        self.values.extend(
             material
-                .constants
+                .values
                 .iter()
                 .map(|(buffer, location)| ((*buffer).clone(), *location)),
         );
@@ -199,27 +199,27 @@ impl UsedMaterial {
             structure: material.structure,
             reads_coordinates: reads_coordinates(material.wgsl),
             settings: material.settings,
-            constants: Vec::new(),
+            values: Vec::new(),
             images: Vec::new(),
         };
         used.set(material);
         used
     }
 
-    /// Adds where the constants of `self` are to `table`, and of its
-    /// images where images are in an array. The pages its constants are
+    /// Adds where the values of `self` are to `table`, and of its
+    /// images where images are in an array. The pages its values are
     /// in go to `all` for [`Access::Bindless`], else to `slots` of a draw,
     /// as long as there is room for them there. Returns whether there was;
     /// if not, adds nothing to `table` and `slots`.
-    pub(super) fn constant_refs(
+    pub(super) fn value_refs(
         &self,
         access: Access,
         all: &mut Pages,
         slots: &mut Vec<wgpu::Buffer>,
-        table: &mut Vec<ConstantRef>,
+        table: &mut Vec<ValueRef>,
     ) -> bool {
         let start = (table.len(), slots.len());
-        for (page, location) in &self.constants {
+        for (page, location) in &self.values {
             let at = match access {
                 Access::Bindless => all.index(page),
                 Access::Slots => match slots.iter().position(|of| of == page) {
@@ -265,7 +265,7 @@ pub(super) struct MaterialDraw {
     pub(super) bind_group: wgpu::BindGroup,
 }
 
-/// The bindings of the pages of the constants of the materials of a draw
+/// The bindings of the pages of the values of the materials of a draw
 /// in its bind group, for [`Access::Slots`]: `filler` where there are
 /// fewer `pages` than slots.
 pub(super) fn page_slots<'a>(
@@ -293,7 +293,7 @@ pub(super) fn image_slots<'a>(
 }
 
 /// Bytes of one entry in the table of a view.
-pub(super) const CONSTANT_REF_BYTES: u64 = 16;
+pub(super) const VALUE_REF_BYTES: u64 = 16;
 
 impl DrawStage {
     /// Draws the value of view `index` with `material` from the next time
@@ -384,7 +384,7 @@ impl DrawStage {
     }
 
     /// Makes the bind group of all materials anew if an image or a page of
-    /// constants was added: what [`DrawStage::materials_bind_group`] gives.
+    /// values was added: what [`DrawStage::materials_bind_group`] gives.
     pub(super) fn bind_materials(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let images = self
             .images
@@ -402,7 +402,7 @@ impl DrawStage {
         }
         let pages = self.pages.buffers.iter();
         let mut pages: Vec<_> = pages.map(wgpu::Buffer::as_entire_buffer_binding).collect();
-        // An array is of one at least: nothing stands in while no constant was
+        // An array is of one at least: nothing stands in while no value was
         // read.
         let nothing;
         if pages.is_empty() {
@@ -441,7 +441,7 @@ impl DrawStage {
         pass: Pass,
     ) -> Option<MaterialKey> {
         let shape = self.used(preparing.index).map(|used| MaterialShape {
-            looks: preparing.looks.kind(),
+            own_values: preparing.own_values.kind(),
             ..used.shape()
         });
         self.material_key(preparing.device, &preparing.drawable, kind, pass, shape)
@@ -475,9 +475,9 @@ impl DrawStage {
             structure,
             pass,
             images: access,
-            looks: match &shape {
-                Some(shape) if structure != OPAQUE_DEPTH => shape.looks,
-                _ => Looks::Same,
+            own_values: match &shape {
+                Some(shape) if structure != OPAQUE_DEPTH => shape.own_values,
+                _ => OwnValues::Same,
             },
             host: self.host_id(pass),
         };
@@ -494,7 +494,7 @@ impl DrawStage {
                 .as_ref()
                 .map(|shape| shape.settings)
                 .unwrap_or_default(),
-            constants: shape.as_ref().map_or(0, |shape| shape.constants),
+            values: shape.as_ref().map_or(0, |shape| shape.values),
             textures: shape.as_ref().map_or(0, |shape| shape.textures),
             images: access,
             host: self.host.clone().filter(|_| pass == Pass::Color),
@@ -509,14 +509,14 @@ impl DrawStage {
     }
 
     /// Whether surfaces of `drawable` can be drawn with `material` right away, where
-    /// each value has `looks` of its own: into a picture, or into a shadow map. What is
+    /// each value has `own_values` of its own: into a picture, or into a shadow map. What is
     /// missing for that is compiled on another thread, so ask again in a later frame.
     pub fn is_material_ready(
         &mut self,
         device: &wgpu::Device,
         drawable: &Drawable,
         material: &SharedMaterial,
-        looks: Looks,
+        own_values: OwnValues,
         shadow: bool,
     ) -> bool {
         let lod = Kind::Lod(self.lod_method(drawable.drawn().ty.prototype.is_some()));
@@ -528,9 +528,9 @@ impl DrawStage {
             wgsl: material.wgsl.clone(),
             structure: material.structure,
             settings: material.settings,
-            constants: material.constants,
+            values: material.values,
             textures: material.textures,
-            looks,
+            own_values,
         };
         let key = self.material_key(device, drawable, lod, pass, Some(shape));
         key.is_some()
@@ -580,7 +580,7 @@ impl DrawStage {
                             structure,
                             pass,
                             images: access,
-                            looks: Looks::Same,
+                            own_values: OwnValues::Same,
                             host: self.host_id(pass),
                         };
                         if self.materials.contains_key(&key)
@@ -594,7 +594,7 @@ impl DrawStage {
                             wgsl: material.wgsl.clone(),
                             settings: material.settings,
                             // A shader finds its images behind them.
-                            constants: material.constants,
+                            values: material.values,
                             textures: material.textures,
                             images: access,
                             host: self.host.clone().filter(|_| pass == Pass::Color),
@@ -673,7 +673,7 @@ impl DrawStage {
     }
 
     /// The bind group view `index` draws its material with, `entries` the
-    /// ones it has without, and the copies of its constants.
+    /// ones it has without, and the copies of its values.
     pub(super) fn material_draw(
         &mut self,
         preparing: &Preparing<'_>,
@@ -685,12 +685,12 @@ impl DrawStage {
             index,
             device,
             queue,
-            looks,
+            own_values,
             ..
         } = *preparing;
         let pipeline = self.materials.get(&key)?.as_ref()?;
         let slot = &mut self.views[index];
-        // The shared depth of what is no mask reads no constants.
+        // The shared depth of what is no mask reads no values.
         if !key.reads_material() {
             let bound_key = MaterialBindKey {
                 base: base.clone(),
@@ -713,15 +713,15 @@ impl DrawStage {
             .get_or_insert_with(|| Images::new(device, queue))
             .access();
         let mut pages = Vec::new();
-        let mut table = Vec::with_capacity(used.constants.len() + used.images.len());
+        let mut table = Vec::with_capacity(used.values.len() + used.images.len());
         self.pages.room = page_count(device);
-        // Constants in more pages than a draw binds: drawn the way the
+        // Values in more pages than a draw binds: drawn the way the
         // type is, until they move.
-        if !used.constant_refs(access, &mut self.pages, &mut pages, &mut table) {
+        if !used.value_refs(access, &mut self.pages, &mut pages, &mut table) {
             return None;
         }
-        let shared: Vec<u32> = used.constants.iter().map(|(_, at)| at.offset).collect();
-        looks.write(&shared, used.images.len(), &mut table);
+        let shared: Vec<u32> = used.values.iter().map(|(_, at)| at.offset).collect();
+        own_values.write(&shared, used.images.len(), &mut table);
         let images = self.images.as_ref().expect("made above");
         let slots: Vec<ImageId> = match access {
             Access::Bindless => Vec::new(),
@@ -767,10 +767,10 @@ impl DrawStage {
         index: usize,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        table: Vec<ConstantRef>,
+        table: Vec<ValueRef>,
     ) -> wgpu::Buffer {
         let slot = &mut self.views[index];
-        let needed = (table.len() as u64).max(1) * CONSTANT_REF_BYTES;
+        let needed = (table.len() as u64).max(1) * VALUE_REF_BYTES;
         let buffer = match &slot.table {
             Some(buffer) if buffer.size() >= needed => buffer.clone(),
             _ => {

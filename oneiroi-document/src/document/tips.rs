@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 
 use oneiroi_core::node::Items;
-use oneiroi_graph::Carried;
+use oneiroi_graph::Member;
 use oneiroi_nodes::meta::Kind;
 
-use crate::{Host, PinType, PortView};
+use crate::{Host, PinInfo, PinType};
 
 use super::Document;
 
@@ -23,13 +23,13 @@ impl<H: Host> Document<H> {
     /// How many items a pin carries: a whole shape is one, however many
     /// elements it is made of, see [`Cardinality::items`]. Points spread over a
     /// surface are many, though all that is kept is how to make them.
-    pub fn items(&self, port: &PortView) -> Items {
-        let part = |part: &Carried| match self.type_meta(&part.ty) {
+    pub fn items(&self, port: &PinInfo) -> Items {
+        let member = |member: &Member| match self.type_meta(&member.ty) {
             Some(meta) if meta.many => Items::Many,
-            _ => part.items(),
+            _ => member.items(),
         };
-        match (&port.parts[..], port.ty) {
-            ([one], _) => part(one),
+        match (&port.members[..], port.ty) {
+            ([one], _) => member(one),
             // Parts of their own are a list of shapes.
             ([_, ..], _) => Items::Many,
             ([], PinType::Exact(ty)) => port.cardinality.items(&ty),
@@ -45,7 +45,7 @@ impl<H: Host> Document<H> {
     }
 
     /// [`Document::port_tip`] of an input, and what happens while nothing is linked to it.
-    pub fn input_tip(&self, port: &PortView) -> String {
+    pub fn input_tip(&self, port: &PinInfo) -> String {
         let mut tip = self.port_tip(port);
         if port.required {
             tip += "\n\n*Required:* something has to be linked.";
@@ -59,12 +59,12 @@ impl<H: Host> Document<H> {
 
     /// What the exact types are which an output carries, for whoever wants to know
     /// how a shape is made: `Sphere`, or `Tube, Disk`.
-    pub fn exact(&self, port: &PortView) -> String {
+    pub fn exact(&self, port: &PinInfo) -> String {
         let mut labels: Vec<&str> = Vec::new();
-        for part in &port.parts {
+        for member in &port.members {
             let label = self
-                .type_meta(&part.ty)
-                .map_or(part.ty.name, |meta| meta.label);
+                .type_meta(&member.ty)
+                .map_or(member.ty.name, |meta| meta.label);
             if !labels.contains(&label) {
                 labels.push(label);
             }
@@ -73,21 +73,25 @@ impl<H: Host> Document<H> {
     }
 
     /// What a pin carries in a few words, like `Curve, one`, `Number, one, per
-    /// pixel` or `Surface, 7 parts, 3 materials`.
-    fn carries(&self, port: &PortView) -> String {
+    /// pixel` or `Surface, 7 members, 3 materials`.
+    fn carries(&self, port: &PinInfo) -> String {
         let mut words = vec![self.kind_text(port).label.to_string()];
-        match port.parts.len() {
+        match port.members.len() {
             0 | 1 => words.push(count(self.items(port)).into()),
-            parts => words.push(format!("{parts} parts")),
+            members => words.push(format!("{members} members")),
         }
         let note = |ty| self.type_meta(ty).map(|meta| meta.note);
-        let note = match (&port.parts[..], port.ty) {
+        let note = match (&port.members[..], port.ty) {
             ([one], _) => note(&one.ty),
             ([], PinType::Exact(ty)) => note(&ty),
             _ => None,
         };
         words.extend(note.filter(|note| !note.is_empty()).map(str::to_string));
-        let materials: HashSet<_> = port.parts.iter().flat_map(|part| &part.materials).collect();
+        let materials: HashSet<_> = port
+            .members
+            .iter()
+            .flat_map(|member| &member.materials)
+            .collect();
         match materials.len() {
             0 | 1 => {}
             materials => words.push(format!("{materials} materials")),
@@ -97,7 +101,7 @@ impl<H: Host> Document<H> {
 
     /// What the tooltip of a pin says, as markdown: what it is called, what it
     /// carries, how the node uses it, and what what it carries is.
-    pub fn port_tip(&self, port: &PortView) -> String {
+    pub fn port_tip(&self, port: &PinInfo) -> String {
         let kind = self.kind_text(port);
         let mut tip = format!("**{}** · {}", port.label, self.carries(port));
         if !port.doc.trim().is_empty() {

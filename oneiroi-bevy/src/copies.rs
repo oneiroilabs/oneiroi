@@ -27,7 +27,7 @@ const MAX_PATCHES: u32 = 1 << 18;
 /// Which instances are drawn together this frame, and which on their own.
 #[derive(Default)]
 pub struct Copies {
-    pub groups: Vec<Group>,
+    pub draw_groups: Vec<DrawGroup>,
     /// The instances drawn on their own.
     pub alone: Vec<usize>,
     /// The instances which can be drawn together, those of a group next to each other.
@@ -41,28 +41,28 @@ pub struct Copies {
 }
 
 /// Instances which look alike to the same cameras and lights.
-pub struct Group {
+pub struct DrawGroup {
     of: Range<usize>,
     /// Whether the values which are no copies themselves are drawn at once. If
-    /// not, that would save no view, and they have no parts.
+    /// not, that would save no view, and they have no members.
     pub together: bool,
     /// Another view for each.
-    pub parts: Vec<Part>,
+    pub members: Vec<Member>,
     /// The instances which show the same, one after the other. Each is a value of
-    /// the parts.
+    /// the members.
     pub runs: Vec<Range<usize>>,
 }
 
 /// One of the values all instances of a group show.
-pub struct Part {
+pub struct Member {
     pub values: JoinedValues,
-    /// Which of [`DrawnLook::parts`](crate::shown::DrawnLook::parts) it is.
+    /// Which of [`DrawnLikeness::members`](crate::shown::DrawnLikeness::members) it is.
     pub at: usize,
     /// In the materials of the first instance.
     pub material: Option<u32>,
-    /// Where the constants of the material of each value are, if they are not the
+    /// Where the values of the material of each value are, if they are not the
     /// same for all.
-    pub looks: Vec<u32>,
+    pub own_values: Vec<u32>,
     /// And its images.
     pub images: Vec<ImageOf>,
     /// Where the values are, in the words.
@@ -74,25 +74,25 @@ const PLACE_WORDS: usize = size_of::<Place>() / 4;
 impl Copies {
     /// Sorts `instances` into those drawn together and those on their own.
     pub fn find(&mut self, instances: &[Placement], bakes: &Bakes) {
-        self.groups.clear();
+        self.draw_groups.clear();
         self.alone.clear();
         self.order.clear();
         self.words.clear();
         let mut placed = std::mem::take(&mut self.order);
         for (index, instance) in instances.iter().enumerate() {
-            match instance.drawn.look {
+            match instance.drawn.likeness {
                 Some(_) => placed.push(index),
                 None => self.alone.push(index),
             }
         }
         let alike = |&index: &usize| {
             let instance = &instances[index];
-            let look = instance.drawn.look.as_ref();
-            let look = look.map(|of| match instance.baked {
+            let likeness = instance.drawn.likeness.as_ref();
+            let likeness = likeness.map(|of| match instance.baked {
                 true => Arc::as_ptr(&of.baked),
-                false => Arc::as_ptr(&of.look),
+                false => Arc::as_ptr(&of.likeness),
             });
-            (look, instance.casts, &instance.layers)
+            (likeness, instance.casts, &instance.layers)
         };
         // In the order they come otherwise, so that the words only change with
         // the instances.
@@ -104,17 +104,17 @@ impl Copies {
 
         let mut order: Vec<usize> = Vec::with_capacity(placed.len());
         for run in placed.chunk_by(|a, b| alike(a) == alike(b)) {
-            let parts = |index: usize| {
-                let look = instances[index].drawn.look.as_ref();
-                look.map_or(&[][..], |look| &look.parts)
+            let members = |index: usize| {
+                let likeness = instances[index].drawn.likeness.as_ref();
+                likeness.map_or(&[][..], |likeness| &likeness.members)
             };
-            let room = run.iter().flat_map(|&at| parts(at));
-            let room = room.map(|part| part.value.room()).max().unwrap_or(0);
+            let room = run.iter().flat_map(|&at| members(at));
+            let room = room.map(|member| member.value.room()).max().unwrap_or(0);
             let most = (MAX_PATCHES / room.max(1)) as usize;
             // Each material is a view of its own when drawn together.
-            let plain = parts(run[0]).iter();
-            let plain = plain.filter(|part| !part.value.is_copies()).count();
-            let copies = parts(run[0]).len() - plain;
+            let plain = members(run[0]).iter();
+            let plain = plain.filter(|member| !member.value.is_copies()).count();
+            let copies = members(run[0]).len() - plain;
             for run in run.chunks(most.max(1)) {
                 let views = run
                     .iter()
@@ -128,10 +128,10 @@ impl Copies {
                 }
                 let first = order.len();
                 order.extend(run);
-                self.groups.push(Group {
+                self.draw_groups.push(DrawGroup {
                     of: first..order.len(),
                     together,
-                    parts: Vec::with_capacity(parts(run[0]).len()),
+                    members: Vec::with_capacity(members(run[0]).len()),
                     runs: Vec::new(),
                 });
             }
@@ -139,7 +139,7 @@ impl Copies {
 
         // All places first: a new value does not move them.
         let mut shown: Vec<&Drawn> = Vec::new();
-        for group in &mut self.groups {
+        for group in &mut self.draw_groups {
             shown.clear();
             for (at, &index) in order[group.of.clone()].iter().enumerate() {
                 let instance = &instances[index];
@@ -155,19 +155,23 @@ impl Copies {
                 let words: [u32; PLACE_WORDS] = bytemuck::cast(place);
                 self.words.extend(words);
             }
-            let first = shown[0].look.iter().flat_map(|look| &look.parts);
+            let first = shown[0]
+                .likeness
+                .iter()
+                .flat_map(|likeness| &likeness.members);
             for (at, first) in first.enumerate() {
                 if !group.together && !first.value.is_copies() {
                     continue;
                 }
-                let looks = shown.iter().filter_map(|drawn| drawn.look.as_ref());
-                let values = JoinedValues::of(looks.map(|look| &look.parts[at].value));
+                let likenesses = shown.iter().filter_map(|drawn| drawn.likeness.as_ref());
+                let values =
+                    JoinedValues::of(likenesses.map(|likeness| &likeness.members[at].value));
                 let baked = instances[order[group.of.start]].baked;
-                group.parts.extend(values.map(|values| Part {
+                group.members.extend(values.map(|values| Member {
                     values,
                     at,
                     material: first.material,
-                    looks: own_of(&shown, at, |drawn, material, all| {
+                    own_values: own_of(&shown, at, |drawn, material, all| {
                         offsets_of(drawn, material, baked, bakes, all);
                     }),
                     images: own_of(&shown, at, |_, material, all| {
@@ -177,10 +181,14 @@ impl Copies {
                 }));
             }
         }
-        for part in self.groups.iter_mut().flat_map(|group| &mut group.parts) {
+        for member in self
+            .draw_groups
+            .iter_mut()
+            .flat_map(|group| &mut group.members)
+        {
             let offset = self.words.len();
-            part.values.write(&mut self.words);
-            part.table = Location {
+            member.values.write(&mut self.words);
+            member.table = Location {
                 page: 0,
                 offset: offset as u32,
                 len: (self.words.len() - offset) as u32,
@@ -190,19 +198,19 @@ impl Copies {
     }
 
     /// The instances of `group`.
-    pub fn of(&self, group: &Group) -> &[usize] {
+    pub fn of(&self, group: &DrawGroup) -> &[usize] {
         &self.order[group.of.clone()]
     }
 
-    /// What `part` is drawn from for the instances of its group in `run`, after
-    /// [`Copies::upload`]. `looks` and `images` are those of the part, or none for a
+    /// What `member` is drawn from for the instances of its group in `run`, after
+    /// [`Copies::upload`]. `own_values` and `images` are those of the member, or none for a
     /// run of one value.
     pub fn source<'a>(
         &'a self,
-        group: &Group,
-        part: &'a Part,
+        group: &DrawGroup,
+        member: &'a Member,
         run: Range<usize>,
-        looks: &'a [u32],
+        own_values: &'a [u32],
         images: &'a [ImageId],
     ) -> Option<DrawSource<'a>> {
         let places = Location {
@@ -212,8 +220,9 @@ impl Copies {
         };
         let buffer = self.buffer.as_ref()?;
         Some(
-            part.values
-                .source(buffer, places, part.table, looks, images),
+            member
+                .values
+                .source(buffer, places, member.table, own_values, images),
         )
     }
 
@@ -250,8 +259,8 @@ fn own_of<T: PartialEq>(
     let mut all = Vec::new();
     let mut each = 0;
     for (index, drawn) in shown.iter().enumerate() {
-        let look = drawn.look.as_ref();
-        let material = look.and_then(|look| look.parts[at].material);
+        let likeness = drawn.likeness.as_ref();
+        let material = likeness.and_then(|likeness| likeness.members[at].material);
         if let Some(material) = drawn.material(material) {
             of(drawn, material, &mut all);
         }
@@ -266,7 +275,7 @@ fn own_of<T: PartialEq>(
     }
 }
 
-/// Adds the words the constants of `material` start at to `all`.
+/// Adds the words the values of `material` start at to `all`.
 fn offsets_of(
     drawn: &Drawn,
     material: &DrawnMaterial,
@@ -275,10 +284,10 @@ fn offsets_of(
     all: &mut Vec<u32>,
 ) {
     match baked && material.bake.is_some() {
-        true => all.extend(bakes.constant(material).map(|(_, at)| at.offset)),
+        true => all.extend(bakes.value(material).map(|(_, at)| at.offset)),
         false => {
-            let constants = drawn.constants[material.constants.clone()].iter();
-            all.extend(constants.map(|(_, at)| at.offset));
+            let values = drawn.values[material.values.clone()].iter();
+            all.extend(values.map(|(_, at)| at.offset));
         }
     }
 }

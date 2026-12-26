@@ -236,7 +236,7 @@ impl Store {
     /// they are read once for both. An existing entry is kept as it is.
     pub fn insert_data(&mut self, ty: &TypeInfo, words: &[u32]) -> (ContentKey, Location) {
         /// Small enough for what was just copied to be hashed from cache.
-        const CHUNK: usize = 1 << 12;
+        const HASHED: usize = 1 << 12;
 
         let location = self.alloc(words.len() as u32);
         let mut hasher = KeyHasher::new(0);
@@ -246,7 +246,7 @@ impl Store {
         let target = self.pages[location.page as usize]
             .words
             .get_mut(location.offset as usize, words.len());
-        for (target, source) in target.chunks_mut(CHUNK).zip(words.chunks(CHUNK)) {
+        for (target, source) in target.chunks_mut(HASHED).zip(words.chunks(HASHED)) {
             target.copy_from_slice(source);
             hasher.0.write(bytemuck::cast_slice(source));
         }

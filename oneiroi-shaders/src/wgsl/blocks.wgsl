@@ -1,24 +1,24 @@
-// Copies which are places of a block, whatever they are of: whole chunks of a block are
-// looked at first, and then only as many copies as there is room for. A chunk has up to
-// a few thousand rows, and a chunk in one of the places is a unit.
+// Copies which are places of a block, whatever they are of: whole sections of a block are
+// looked at first, and then only as many copies as there is room for. A section has up to
+// a few thousand rows, and a section in one of the places is a unit.
 //
 // 1. `cs_units` finds the units which can be seen and counts them by how large their
 //    copies are. Of places which are in places themselves `cs_outer` and `cs_open` do.
 // 2. `cs_fit` finds from which size on copies are thinned out so that the rest fits.
-// 3. `cs_spread` cuts each unit into groups of 64 copies. Of near ones those are
+// 3. `cs_spread` cuts each unit into packets of 64 copies. Of near ones those are
 //    clusters. Of far ones they are the first copies in the order they are thinned out
 //    in, so the others are never read. Where only a few are left, they are listed one by
 //    one, or most threads of a workgroup would have none.
-// 4. `cs_copies` culls the copies of each group, and 64 at a time those which are listed.
+// 4. `cs_copies` culls the copies of each packet, and 64 at a time those which are listed.
 
 // What the culling keeps between its steps.
 struct Work {
     // From how many pixels on copies are thinned out, and to which part at least.
     thin_pixels: f32,
     thin_least: f32,
-    // How many units are seen, how many groups and copies they are.
+    // How many units are seen, how many packets and copies they are.
     units: atomic<u32>,
-    groups: atomic<u32>,
+    packets: atomic<u32>,
     copies: atomic<u32>,
     loose: atomic<u32>,
     // How many workgroups `cs_copies` needs for both.
@@ -30,18 +30,18 @@ struct Work {
     opened: atomic<u32>,
     // How many units have copies of each size, see `bin_of`.
     bins: array<atomic<u32>, BINS>,
-    // Two words for each copy without a group, `args.room` of them, then two for each unit,
-    // `args.units` of them, then three for each group, and last what `cs_outer` found.
+    // Two words for each copy without a packet, `args.room` of them, then two for each unit,
+    // `args.units` of them, then three for each packet, and last what `cs_outer` found.
     list: array<u32>,
 }
 
 // What stands for a unit which there is no room for.
 const NO_ENTRY: u32 = 0xffffffffu;
 
-// Of a group which is made of the first copies in the order of `ranks`.
+// Of a packet which is made of the first copies in the order of `ranks`.
 const FAR: u32 = 0x80000000u;
 
-// Up to so many copies which would be a group of their own are listed instead.
+// Up to so many copies which would be a packet of their own are listed instead.
 const MOST_LOOSE: u32 = 16u;
 
 // Copies may be thinned out to this part of them where there is no room for more. Less than
@@ -58,11 +58,11 @@ const LEAST_DRAWN: f32 = 1.5;
 // The arguments of the step after this one.
 @group(1) @binding(0) var<storage, read_write> next: array<atomic<u32>, 3>;
 
-// A chunk of the block in one place.
+// A section of the block in one place.
 struct Unit {
     // Which one of all, the same in every frame.
     unit: u32,
-    chunk: u32,
+    section: u32,
     // Which place it is in, as the draw counts them.
     at_place: u32,
     place: Similarity,
@@ -91,9 +91,9 @@ fn bin_pixels(bin: u32) -> f32 {
     return exp2((f32(bin) - 43.0) * 0.25);
 }
 
-// `value % args.chunks.rows`, for less than 2^22.
-fn in_chunk(value: u32) -> u32 {
-    return value - u32((f32(value) + 0.5) * args.chunks.share) * args.chunks.rows;
+// `value % args.sections.rows`, for less than 2^22.
+fn in_section(value: u32) -> u32 {
+    return value - u32((f32(value) + 0.5) * args.sections.share) * args.sections.rows;
 }
 
 // Lets the next step have at least so many workgroups. They are zero before.
@@ -109,8 +109,8 @@ fn list_unit(at: u32, unit: u32, pixels: f32) {
     work.list[base + 1u] = bitcast<u32>(pixels);
 }
 
-fn group_at(group: u32) -> u32 {
-    return (args.room + args.units) * 2u + group * 3u;
+fn packet_at(packet: u32) -> u32 {
+    return (args.room + args.units) * 2u + packet * 3u;
 }
 
 var<workgroup> wanted: array<f32, 64>;
@@ -154,7 +154,7 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
         let units = atomicLoad(&work.bins[bin]);
         if (units > 0u) {
             let part = part_of(bin_pixels(bin), f32(lane));
-            sum += f32(units) / part_listed(bin) * part * f32(args.chunks.rows);
+            sum += f32(units) / part_listed(bin) * part * f32(args.sections.rows);
         }
     }
     // How many too many they are.
@@ -198,8 +198,8 @@ fn cs_spread(
     if (pixels < thin_pixels()) {
         part = min(thin_part(pixels), 1.0);
     }
-    let staying = ceil(part * f32(args.chunks.rows) - offset_of(unit));
-    let copies = min(u32(max(staying, 0.0)), args.chunks.rows);
+    let staying = ceil(part * f32(args.sections.rows) - offset_of(unit));
+    let copies = min(u32(max(staying, 0.0)), args.sections.rows);
     if (copies == 0u) {
         return;
     }
@@ -207,7 +207,7 @@ fn cs_spread(
     if (atomicAdd(&work.copies, copies) + copies > args.room) {
         return;
     }
-    let clusters_each = args.chunks.rows / CLUSTER_COPIES;
+    let clusters_each = args.sections.rows / CLUSTER_COPIES;
     var count = min((copies + CLUSTER_COPIES - 1u) / CLUSTER_COPIES, clusters_each);
     let turn = turn_of(unit);
     let known_by = unit_entry(unit);
@@ -238,35 +238,35 @@ fn cs_spread(
     if (count == 0u) {
         return;
     }
-    let first = atomicAdd(&work.groups, count);
-    for (var group = 0u; group < count; group++) {
-        let start = group * CLUSTER_COPIES;
-        // The rank of the first row of a near group, the row of the first rank of a far
+    let first = atomicAdd(&work.packets, count);
+    for (var packet = 0u; packet < count; packet++) {
+        let start = packet * CLUSTER_COPIES;
+        // The rank of the first row of a near packet, the row of the first rank of a far
         // one: from there on, each of the others is a step further.
-        var base = in_chunk(in_chunk(start * args.chunks.step) + turn);
+        var base = in_section(in_section(start * args.sections.step) + turn);
         if (far) {
             base = row_of(start, turn);
         }
-        let at = group_at(first + group);
+        let at = packet_at(first + packet);
         work.list[at] = known_by;
-        work.list[at + 1u] = group | select(0u, FAR, far);
+        work.list[at + 1u] = packet | select(0u, FAR, far);
         work.list[at + 2u] = base;
     }
 }
 
-// Which copies of a unit stay follows from their rank, `(row * step + turn) % chunk`: that
+// Which copies of a unit stay follows from their rank, `(row * step + turn) % section`: that
 // goes over every rank once and leaves out evenly, and each unit starts somewhere else.
-// The other way around it is `(rank - turn) * step_back % chunk`.
+// The other way around it is `(rank - turn) * step_back % section`.
 //
 // Rows which are laid in rows themselves, like bricks, would be left out in stripes that
 // way. So the 64 rows of each cluster are mixed before, see `mixed`.
 fn turn_of(unit: u32) -> u32 {
-    return pcg(unit) % args.chunks.rows;
+    return pcg(unit) % args.sections.rows;
 }
 
 // The row with `rank` before it is mixed.
 fn row_of(rank: u32, turn: u32) -> u32 {
-    return in_chunk((rank + args.chunks.rows - turn) % args.chunks.rows * args.chunks.step_back);
+    return in_section((rank + args.sections.rows - turn) % args.sections.rows * args.sections.step_back);
 }
 
 // How the rows of the cluster which `row` is in are mixed.
@@ -306,22 +306,22 @@ fn cs_copies(
     @builtin(local_invocation_index) lane: u32,
 ) {
     let workgroup = id.x + id.y * WORKGROUPS_PER_ROW;
-    let groups = atomicLoad(&work.groups);
-    if (workgroup >= groups) {
-        // In the same dispatch as the groups: a second one would wait for the first, as
+    let packets = atomicLoad(&work.packets);
+    if (workgroup >= packets) {
+        // In the same dispatch as the packets: a second one would wait for the first, as
         // both write to the same lists.
-        let copy = loose_copy((workgroup - groups) * 64u + lane);
+        let copy = loose_copy((workgroup - packets) * 64u + lane);
         put_copy(lane, copy.unit, copy.ranked, 3e38);
         return;
     }
-    let at = group_at(workgroup);
+    let at = packet_at(workgroup);
     let unit = unit_of(work.list[at]);
     let which = work.list[at + 1u] & ~FAR;
     let far = (work.list[at + 1u] & FAR) != 0u;
     let base = work.list[at + 2u];
     var most = 3e38;
     if (!far) {
-        let cluster = clusters[unit.chunk * (args.chunks.rows / CLUSTER_COPIES) + which];
+        let cluster = clusters[unit.section * (args.sections.rows / CLUSTER_COPIES) + which];
         let seen = cluster_seen(cluster_at(cluster, unit.place));
         if (!seen.any) {
             return;
@@ -331,11 +331,11 @@ fn cs_copies(
     let here = which * CLUSTER_COPIES + lane;
     var copy = Ranked(here, 0u);
     if (far) {
-        let row = in_chunk(base + lane * args.chunks.step_back);
+        let row = in_section(base + lane * args.sections.step_back);
         copy = Ranked(mixed(row, mixing(unit.unit, row)), here);
     } else {
         let row = unmixed(lane, mixing(unit.unit, here));
-        copy.rank = in_chunk(base + row * args.chunks.step);
+        copy.rank = in_section(base + row * args.sections.step);
     }
     put_copy(lane, unit, copy, most);
 }
@@ -357,7 +357,7 @@ fn loose_copy(at: u32) -> LooseCopy {
     return LooseCopy(unit, Ranked(mixed(row, mixing(unit.unit, row)), rank));
 }
 
-// A row of a chunk, and when it is left out.
+// A row of a section, and when it is left out.
 struct Ranked {
     row: u32,
     rank: u32,
@@ -367,8 +367,8 @@ const NO_ROW: u32 = 0x40000000u;
 
 // Every thread of a workgroup has to call it, once.
 fn put_copy(lane: u32, unit: Unit, copy: Ranked, most: f32) {
-    let rank = (f32(copy.rank) + offset_of(unit.unit)) * args.chunks.share;
-    let row = unit.chunk * args.chunks.rows + copy.row;
+    let rank = (f32(copy.rank) + offset_of(unit.unit)) * args.sections.share;
+    let row = unit.section * args.sections.rows + copy.row;
     var found = Visible(NOT_VISIBLE, 0.0);
     if (row < args.rows && !thinned_out(rank, most)) {
         found = copy_seen(unit.place, row, rank);

@@ -18,7 +18,7 @@ use crate::{
 
 /// How many copies on points a view draws at most, a row for each group of
 /// their shape: 40 bytes each.
-const SCATTER_BUDGET: u32 = 1 << 18;
+const SCATTER_ROOM: u32 = 1 << 18;
 
 /// How many pixels apart points on a surface are where they fade out.
 const SCATTER_FADE: f32 = 6.0;
@@ -78,7 +78,7 @@ impl Placed {
         summary: Option<&Arc<ShapeSummary>>,
     ) -> Option<Self> {
         let first = slices.first()?;
-        // Rows can be drawn from a page of any size, see [`Placed::parts`].
+        // Rows can be drawn from a page of any size, see [`Placed::shards`].
         let location = store.get(first.key)?;
         let page = match first.shape {
             Some(_) => gpu.page(location.page)?.clone(),
@@ -92,7 +92,7 @@ impl Placed {
             }
             None => (0, 0),
         };
-        // All of it is bound at once, only plain rows are drawn in parts of what is bound.
+        // All of it is bound at once, only plain rows are drawn in shards which are.
         if places > 0 && location.len > MOST_BOUND_WORDS {
             return None;
         }
@@ -133,19 +133,19 @@ impl Placed {
 
     /// What each view draws of it: all of it, unless there are more copies than
     /// [`Copies::MOST`].
-    pub fn parts(self) -> impl Iterator<Item = Self> {
+    pub fn shards(self) -> impl Iterator<Item = Self> {
         let words = Copies::MOST * CopyRow::INFO.words;
         let len = self.elements.1.len;
         // Places of a block are few rows for many copies, and the ones which are seen
         // are thinned out to fit.
-        let parts = match self.is_copies() && self.places == 0 {
+        let shards = match self.is_copies() && self.places == 0 {
             true => len.div_ceil(words).max(1),
             false => 1,
         };
-        (0..parts).map(move |part| {
+        (0..shards).map(move |shard| {
             let mut placed = self.clone();
-            if parts > 1 {
-                let start = part * words;
+            if shards > 1 {
+                let start = shard * words;
                 let end = len.min(start + words);
                 placed.key = ContentKey::derive_slice(start, end, &[self.key]);
                 placed.elements.1.offset += start;
@@ -175,7 +175,7 @@ impl Placed {
                 source,
                 elements: (page, *location),
                 shape,
-                budget: SCATTER_BUDGET,
+                room: SCATTER_ROOM,
                 fade: SCATTER_FADE,
                 min_pixels: MIN_PIXELS,
             }),
@@ -345,14 +345,14 @@ impl JoinedValues {
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
     /// draw one at each [`Place`](oneiroi_shaders::Place) at `places`, both in
     /// `table`. The [`value`](oneiroi_shaders::Place::value) of a place is which of
-    /// them it is. `looks` says where the constants of each are and
-    /// `images` which it reads, see [`Places::looks`] and [`Places::images`].
+    /// them it is. `own_values` says where the values of each are and
+    /// `images` which it reads, see [`Places::own_values`] and [`Places::images`].
     pub fn source<'a>(
         &'a self,
         table: &'a wgpu::Buffer,
         places: Location,
         values: Location,
-        looks: &'a [u32],
+        own_values: &'a [u32],
         images: &'a [ImageId],
     ) -> DrawSource<'a> {
         DrawSource::Places(Places {
@@ -372,20 +372,20 @@ impl JoinedValues {
                 Some(_) => MIN_PIXELS,
                 None => 0.0,
             },
-            looks,
+            own_values,
             images,
         })
     }
 }
 
-/// Where each constant of `material` is on the GPU. `None` until all are.
-pub fn constants_of(
+/// Where each value of `material` is on the GPU. `None` until all are.
+pub fn values_of(
     store: &Store,
     gpu: &GpuExecutor,
     material: &ItemMaterial,
 ) -> Option<Vec<(wgpu::Buffer, Location)>> {
-    let constants = material.constants.iter();
-    constants.map(|&key| placed(store, gpu, key)).collect()
+    let values = material.values.iter();
+    values.map(|&key| placed(store, gpu, key)).collect()
 }
 
 fn placed(store: &Store, gpu: &GpuExecutor, key: ContentKey) -> Option<(wgpu::Buffer, Location)> {

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use oneiroi_graph::{Graph, NodeKind, history::Part};
 
-use crate::{Host, examples::place, view::unique};
+use crate::{Host, examples::place, info::unique};
 
 use super::{Document, first_to_open};
 

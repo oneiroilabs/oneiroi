@@ -17,7 +17,7 @@ use oneiroi_core::{
 };
 
 use crate::{Graph, Inline, Input, NodeId, NodeKind, Value};
-pub use carried::Carried;
+pub use carried::Member;
 use material::{Lowered, MaterialId};
 use slices::{Slices, SlicesId};
 
@@ -303,8 +303,8 @@ struct Lowerer<'a> {
     params: Vec<(String, Arg)>,
     /// Every step of working out a value per pixel.
     exprs: Vec<Expr>,
-    /// The values of the constant expressions, by expression.
-    constants: HashMap<u32, SlotId>,
+    /// The slots of the value expressions, by expression.
+    material_values: HashMap<u32, SlotId>,
     materials: Vec<Lowered>,
     /// The materials of the program, by the material they are.
     program_materials: HashMap<MaterialId, u32>,
@@ -933,7 +933,7 @@ impl Graph {
             visiting: HashSet::new(),
             params: Vec::new(),
             exprs: Vec::new(),
-            constants: HashMap::new(),
+            material_values: HashMap::new(),
             materials: Vec::new(),
             program_materials: HashMap::new(),
             texts: Vec::new(),

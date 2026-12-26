@@ -74,7 +74,7 @@ pub struct Scene {
     pub generation: u64,
     pub shown: PreviewContent,
     /// The materials of `shown`, see [`DrawItem::material`]. `None` where not
-    /// all of the constants of one are there.
+    /// all of the values of one are there.
     pub materials: Vec<Option<ItemMaterial>>,
     /// Keeps the values from being evicted for as long as the scene may be
     /// drawn, which can be some frames after the next edit.
@@ -107,14 +107,14 @@ impl Scene {
             } => (&[][..], Some([Some(*positions), Some(*indices), *normals])),
         };
         let shapes = drawn.iter().filter_map(|drawn| drawn.shape);
-        let constants = self.materials.iter().flatten();
+        let values = self.materials.iter().flatten();
         drawn
             .iter()
             .map(|drawn| drawn.key)
             .chain(shapes.flat_map(|(elements, groups)| [elements, groups]))
             .chain(drawn.iter().filter_map(|drawn| drawn.total))
             .chain(mesh.into_iter().flatten().flatten())
-            .chain(constants.flat_map(|material| material.constants.iter().copied()))
+            .chain(values.flat_map(|material| material.values.iter().copied()))
     }
 }
 
@@ -444,7 +444,7 @@ impl Session {
     }
 
     /// Material `index` of `scene`, see [`DrawItem::material`], and where each
-    /// of its constants is on the GPU: `None` until all are.
+    /// of its values is on the GPU: `None` until all are.
     pub fn material<'a>(
         &'a self,
         scene: &'a Scene,
@@ -459,8 +459,8 @@ impl Session {
             let location = self.engine.store().get(key)?;
             Some((gpu.page(location.page)?, location))
         };
-        let placed = material.constants.iter().all(|key| place(key).is_some());
-        placed.then(|| (material, material.constants.iter().filter_map(place)))
+        let placed = material.values.iter().all(|key| place(key).is_some());
+        placed.then(|| (material, material.values.iter().filter_map(place)))
     }
 
     /// Whether the graph names the file at `path` by `stored`.

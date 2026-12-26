@@ -19,8 +19,8 @@ impl<H: Host> Document<H> {
     /// What an input holds as text, and whether that text can be edited: not for a
     /// linked input, nor for a type which has no text form.
     pub fn input_text(&self, node: NodeId, input: &str) -> Option<(String, bool)> {
-        let view = self.view(node)?;
-        let port = view.inputs.iter().find(|port| port.name == input)?;
+        let info = self.info(node)?;
+        let port = info.inputs.iter().find(|port| port.name == input)?;
         let stored = self.graph().node(node)?.inputs.get(input);
         match stored {
             Some(Input::Link { each: true, .. }) => return Some(("each element".into(), false)),
@@ -69,12 +69,12 @@ impl<H: Host> Document<H> {
     /// What parameter `name` of the open graph starts at, as text.
     pub fn param_text(&self, name: &str) -> Option<String> {
         let param = self.graph().param(name)?;
-        let view = self.param_view(param);
-        let scalar = match view.ty {
+        let info = self.param_info(param);
+        let scalar = match info.ty {
             PinType::Exact(ty) => ty.scalar,
             _ => return param.default.as_ref().map(format_value),
         };
-        Some(format_value(&words_to_value(&view.default, scalar)))
+        Some(format_value(&words_to_value(&info.default, scalar)))
     }
 
     /// Sets what parameter `name` of the open graph starts at from text.
@@ -83,15 +83,15 @@ impl<H: Host> Document<H> {
         let Some(param) = self.graph().param(name) else {
             return false;
         };
-        let view = self.param_view(param);
-        let PinType::Exact(ty) = view.ty else {
+        let info = self.param_info(param);
+        let PinType::Exact(ty) = info.ty else {
             return false;
         };
         match parse_value(text, ty.scalar) {
             Some(value) => self.store(
                 &Target::Param(name.into()),
                 ty,
-                view.cardinality,
+                info.cardinality,
                 &value_words(&value),
             ),
             None => false,
@@ -103,8 +103,8 @@ impl<H: Host> Document<H> {
     pub(super) fn typed(&self, target: &Target) -> Option<(TypeInfo, Cardinality, Vec<u32>)> {
         match target {
             Target::Input(node, input) => {
-                let view = self.view(*node)?;
-                let port = view.inputs.iter().find(|port| port.name == *input)?;
+                let info = self.info(*node)?;
+                let port = info.inputs.iter().find(|port| port.name == *input)?;
                 let ty = port.typed()?;
                 // An image is a path, typed in as text, no number.
                 if ty == IMAGE {
@@ -118,11 +118,11 @@ impl<H: Host> Document<H> {
                 Some((ty, port.cardinality, words))
             }
             Target::Param(name) => {
-                let view = self.param_view(self.graph().param(name)?);
-                let PinType::Exact(ty) = view.ty else {
+                let info = self.param_info(self.graph().param(name)?);
+                let PinType::Exact(ty) = info.ty else {
                     return None;
                 };
-                Some((ty, view.cardinality, view.default))
+                Some((ty, info.cardinality, info.default))
             }
         }
     }
@@ -233,8 +233,8 @@ impl<H: Host> Document<H> {
     fn quantity(&self, target: &Target) -> Quantity {
         match target {
             Target::Input(node, input) => self
-                .view(*node)
-                .and_then(|view| view.inputs.iter().find(|port| port.name == *input))
+                .info(*node)
+                .and_then(|info| info.inputs.iter().find(|port| port.name == *input))
                 .map_or(Quantity::Number, |port| port.quantity),
             Target::Param(name) => self.param_quantity(self.graph(), name, 0),
         }
@@ -311,8 +311,8 @@ impl<H: Host> Document<H> {
         }
         let default = match target {
             Target::Input(node, input) => self
-                .view(*node)
-                .and_then(|view| view.inputs.iter().find(|port| port.name == *input))
+                .info(*node)
+                .and_then(|info| info.inputs.iter().find(|port| port.name == *input))
                 .map(|port| port.default.clone())
                 .unwrap_or_default(),
             Target::Param(_) => Vec::new(),
@@ -342,8 +342,8 @@ impl<H: Host> Document<H> {
     /// What an input to pick from can say, and which of it is picked, if
     /// it is one and nothing is linked to it.
     pub fn input_choice(&self, node: NodeId, input: &str) -> Option<(Vec<String>, usize)> {
-        let view = self.view(node)?;
-        let port = view.inputs.iter().find(|port| port.name == input)?;
+        let info = self.info(node)?;
+        let port = info.inputs.iter().find(|port| port.name == input)?;
         if port.choices.is_empty() {
             return None;
         }
@@ -374,8 +374,8 @@ impl<H: Host> Document<H> {
     /// Sets an input from text. Returns whether the text was a value of
     /// the type of the input.
     pub fn set_input(&mut self, node: NodeId, input: &str, text: &str) -> bool {
-        let port = self.view(node).and_then(|view| {
-            let port = view.inputs.iter().find(|port| port.name == input)?;
+        let port = self.info(node).and_then(|info| {
+            let port = info.inputs.iter().find(|port| port.name == input)?;
             Some((port.typed()?, port.cardinality))
         });
         let Some((ty, cardinality)) = port else {

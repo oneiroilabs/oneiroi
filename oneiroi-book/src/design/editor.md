@@ -33,7 +33,7 @@ An edit in a gizmo drag of the palace went from about 2.8 to 0.3 ms.
 
 ### Why it has a renderer of its own
 
-The look of the preview is ours, in `oneiroi-render`: a sun, a sky, one shadow
+The preview renderer is ours, in `oneiroi-render`: a sun, a sky, one shadow
 map and a tonemapper. We tried [Bevy](./bevy.md) in its place, inside a widget of
 iced, and it works: on the device of iced, without a copy over the CPU, and with
 the handles of our [gizmos](./gizmos.md) on top, since those only need the matrix

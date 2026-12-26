@@ -11,7 +11,7 @@ use godot::{
     prelude::*,
 };
 use oneiroi::graph::{Library, NodeId};
-use oneiroi_document::{CurveDrawing, Document, Link, NodeView, Side, Target};
+use oneiroi_document::{CurveDrawing, Document, Link, NodeInfo, Side, Target};
 
 use self::click::Click;
 use self::handles::Handles;
@@ -30,7 +30,7 @@ struct Shown {
     node: Gd<GraphNode>,
     /// The button which shows only this node in the scene.
     eye: Option<Gd<Button>>,
-    view: NodeView,
+    info: NodeInfo,
     /// The inputs which have to be linked and are not.
     missing: Vec<usize>,
 }
@@ -318,7 +318,7 @@ impl OneiroiGraphEditor {
         let editor = self.to_gd();
         let (library, document) = self.opened.as_ref()?;
         let node = NodeId::from(node as u32);
-        document.view(node)?;
+        document.info(node)?;
         let values = OneiroiNodeValues::new(editor, library.clone(), document, node);
         self.values = Some(values.clone());
         Some(values)
@@ -620,12 +620,12 @@ impl OneiroiGraphEditor {
             }
         }
         for (id, node) in graph.nodes() {
-            let Some(view) = document.view(id) else {
+            let Some(info) = document.info(id) else {
                 continue;
             };
             let known = self.shown.get(&id);
-            let missing = node::missing(&document, id, view);
-            let same = known.is_some_and(|known| known.view == *view && known.missing == missing);
+            let missing = node::missing(&document, id, info);
+            let same = known.is_some_and(|known| known.info == *info && known.missing == missing);
             let known = known.map(|known| (known.node.clone(), known.eye.clone()));
             let (mut shown, eye) = match known {
                 Some(known) => known,
@@ -642,15 +642,15 @@ impl OneiroiGraphEditor {
                 }
             };
             if !same {
-                node::fill(&mut shown, &document, view, &missing, self.scale);
+                node::fill(&mut shown, &document, info, &missing, self.scale);
                 again = true;
-                let (node, view) = (shown.clone(), view.clone());
+                let (node, info) = (shown.clone(), info.clone());
                 self.shown.insert(
                     id,
                     Shown {
                         node,
                         eye,
-                        view,
+                        info,
                         missing,
                     },
                 );
@@ -700,8 +700,8 @@ impl OneiroiGraphEditor {
             else {
                 continue;
             };
-            let output = from.view.outputs.iter().position(|p| p.name == link.output);
-            let input = to.view.inputs.iter().position(|p| p.name == link.input);
+            let output = from.info.outputs.iter().position(|p| p.name == link.output);
+            let input = to.info.inputs.iter().position(|p| p.name == link.input);
             if let (Some(output), Some(input)) = (output, input) {
                 wires.push((name_of(link.from), output, name_of(link.to), input));
             }
@@ -749,8 +749,8 @@ impl OneiroiGraphEditor {
     /// The names of the pins Godot counts.
     fn link_of(&self, from: &StringName, output: i32, to: &StringName, input: i32) -> Option<Link> {
         let (from, to) = (id_of(from)?, id_of(to)?);
-        let output = self.shown.get(&from)?.view.outputs.get(output as usize)?;
-        let input = self.shown.get(&to)?.view.inputs.get(input as usize)?;
+        let output = self.shown.get(&from)?.info.outputs.get(output as usize)?;
+        let input = self.shown.get(&to)?.info.inputs.get(input as usize)?;
         Some(Link {
             from,
             output: output.name.clone(),
@@ -784,8 +784,8 @@ impl OneiroiGraphEditor {
             return;
         };
         let ports = match side {
-            Side::Input => &shown.view.inputs,
-            Side::Output => &shown.view.outputs,
+            Side::Input => &shown.info.inputs,
+            Side::Output => &shown.info.outputs,
         };
         let pin = ports
             .get(port as usize)
@@ -846,10 +846,10 @@ impl OneiroiGraphEditor {
         self.change("Add node", |document| {
             let id = document.add(kind, wanted.at.to_array());
             if let Some((pin, port, side)) = wanted.pin {
-                let view = document.view(id).cloned();
-                let ports = view.map(|view| match side {
-                    Side::Output => view.inputs,
-                    Side::Input => view.outputs,
+                let info = document.info(id).cloned();
+                let ports = info.map(|info| match side {
+                    Side::Output => info.inputs,
+                    Side::Input => info.outputs,
                 });
                 // The first which takes it.
                 ports.into_iter().flatten().any(|other| match side {

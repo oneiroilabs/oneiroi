@@ -9,7 +9,7 @@
 //! [`Expr`]s, and [`generate`] writes the WGSL of the material from it.
 //!
 //! Every number which is typed in or linked from an ordinary node is a
-//! constant of the material, read out of a buffer by the shader. Changing
+//! value of the material, read out of a buffer by the shader. Changing
 //! one changes no shader, only what is in the buffer. The
 //! [structure](Generated::structure) of a material says which shader it
 //! needs: two materials with the same nodes and settings share it.
@@ -266,8 +266,8 @@ impl ShadedInput {
 }
 
 /// What the host puts around every material: what it gets, what it gives
-/// back, and where its constants and images are. The host defines
-/// `fn material_constant(index: u32) -> vec4<f32>` and
+/// back, and where its values and images are. The host defines
+/// `fn material_value(index: u32) -> vec4<f32>` and
 /// `fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32>`,
 /// which reads image `image` of the material's
 /// [textures](Generated::textures) the way [`sampler`] `sampler_index` says. It takes the
@@ -322,7 +322,7 @@ pub enum ShaderOp {
     /// then with every input of the node in their order. A value per pixel
     /// is passed as it is, a choice as the number it is (`2u`), which
     /// makes it part of the shader, and any other single value as a
-    /// constant. `library` defines `name` and everything it uses; equal
+    /// value. `library` defines `name` and everything it uses; equal
     /// strings are written once. A node of several outputs gets the
     /// fields of what `name` returns, by the names of the outputs.
     /// `fineness` says how fine what it gives is and `cost` what it takes
@@ -341,7 +341,7 @@ pub enum ShaderOp {
     /// the shape, which is drawn with that material from then on.
     Bind,
     /// Standard Material: a material whose shader is always the same, see
-    /// [`STANDARD_WGSL`]. Every input but the last three is a constant,
+    /// [`STANDARD_WGSL`]. Every input but the last three is a value,
     /// choices too, so that all standard materials of the same
     /// [`MaterialSettings`] share one shader; the last three are those
     /// settings, as in [`OutputInput`].
@@ -449,7 +449,7 @@ impl LayerMask {
 }
 
 /// The function of every standard material, which Standard Material calls
-/// with what the pixel knows and its constants. Whatever is not used
+/// with what the pixel knows and its values. Whatever is not used
 /// costs a branch every pixel of a draw takes the same way.
 ///
 /// - `tint`: how far the hue (in turns), saturation and value of each
@@ -551,24 +551,24 @@ fn standard_material(
 "
 );
 
-/// The constants [`STANDARD_WGSL`] reads after [`STANDARD_INPUTS`], the
+/// The values [`STANDARD_WGSL`] reads after [`STANDARD_INPUTS`], the
 /// inputs of Standard Material but its settings, in their order.
-pub const STANDARD_CONSTANTS: [ConstantKind; 15] = {
-    use ConstantKind::{F32, U32, Vec3};
+pub const STANDARD_VALUES: [ValueKind; 15] = {
+    use ValueKind::{F32, U32, Vec3};
     [
         Vec3, F32, F32, F32, F32, F32, Vec3, F32, Vec3, Vec3, F32, F32, U32, F32, F32,
     ]
 };
 
 /// The shader of every standard material of `settings`, the same as
-/// Standard Material lowers to: what is compiled up front. Its constants
-/// are the [`STANDARD_CONSTANTS`] in their order.
+/// Standard Material lowers to: what is compiled up front. Its values
+/// are the [`STANDARD_VALUES`] in their order.
 pub fn standard_material(settings: &MaterialSettings) -> Generated {
     let mut exprs: Vec<Expr> = STANDARD_INPUTS
         .iter()
         .map(|input| Expr::Input(*input))
         .collect();
-    exprs.extend(STANDARD_CONSTANTS.iter().map(|kind| Expr::Constant(*kind)));
+    exprs.extend(STANDARD_VALUES.iter().map(|kind| Expr::Value(*kind)));
     let call = exprs.len() as ExprId;
     exprs.push(Expr::Call {
         name: "standard_material",
@@ -587,7 +587,7 @@ pub fn standard_material(settings: &MaterialSettings) -> Generated {
     generate(&exprs, &fields, settings)
 }
 
-/// What [`STANDARD_WGSL`] reads of the pixel, before its constants.
+/// What [`STANDARD_WGSL`] reads of the pixel, before its values.
 pub const STANDARD_INPUTS: [ShadedInput; 4] = [
     ShadedInput::WorldPosition,
     ShadedInput::Normal,
@@ -709,11 +709,11 @@ pub struct MaterialSettings {
     pub lighting: Lighting,
 }
 
-/// What a constant of a material is, by the type of the value it comes
+/// What a value of a material is, by the type of the output it comes
 /// from. The host writes each as a `vec4<f32>`.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ConstantKind {
+pub enum ValueKind {
     /// In `x`.
     F32,
     /// In `x`, `y` and `z`.
@@ -722,7 +722,7 @@ pub enum ConstantKind {
     U32,
 }
 
-impl ConstantKind {
+impl ValueKind {
     pub fn of(ty: &TypeInfo) -> Option<Self> {
         use crate::types::DataType;
         [
@@ -737,9 +737,9 @@ impl ConstantKind {
 
     fn read(self, index: usize) -> String {
         match self {
-            Self::F32 => format!("material_constant({index}u).x"),
-            Self::Vec3 => format!("material_constant({index}u).xyz"),
-            Self::U32 => format!("bitcast<u32>(material_constant({index}u).x)"),
+            Self::F32 => format!("material_value({index}u).x"),
+            Self::Vec3 => format!("material_value({index}u).xyz"),
+            Self::U32 => format!("bitcast<u32>(material_value({index}u).x)"),
         }
     }
 }
@@ -752,10 +752,10 @@ pub type ExprId = u32;
 pub enum Expr {
     /// A field of `MaterialInput`.
     Input(ShadedInput),
-    /// A value the same for every pixel, read from the constants of the
-    /// material. Each constant expression is one constant, even if two
+    /// A value the same for every pixel, read from the values of the
+    /// material. Each value expression is one value, even if two
     /// have the same value, so that changing one never changes a shader.
-    Constant(ConstantKind),
+    Value(ValueKind),
     /// A number which is part of the shader, like a choice.
     Literal(u32),
     /// A call of a function of a library; `fineness` says how fine what
@@ -779,7 +779,7 @@ pub enum Expr {
     },
 }
 
-/// A material which reads no constants: the defaults of Material Output,
+/// A material which reads no values: the defaults of Material Output,
 /// what a surface without a material of its own is lit with.
 #[derive(Debug, Clone)]
 pub struct DefaultMaterial {
@@ -823,8 +823,8 @@ pub struct Generated {
     /// `fn material(input: MaterialInput) -> MaterialSurface`, without
     /// [`MATERIAL_INTERFACE`].
     pub wgsl: Arc<str>,
-    /// The constant expressions it reads, by the index it reads them at.
-    pub constants: Vec<ExprId>,
+    /// The value expressions it reads, by the index it reads them at.
+    pub values: Vec<ExprId>,
     /// The images it reads, by the number `material_sample` gets for
     /// them, each once.
     pub textures: Vec<TextureDecl>,
@@ -864,7 +864,7 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
         names: Vec<Option<String>>,
         body: String,
         libraries: Vec<&'static str>,
-        constants: Vec<ExprId>,
+        values: Vec<ExprId>,
         textures: Vec<TextureDecl>,
         locals: usize,
     }
@@ -876,9 +876,9 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
             }
             let value = match &self.exprs[id as usize] {
                 Expr::Input(input) => format!("input.{}", input.field()),
-                Expr::Constant(kind) => {
-                    self.constants.push(id);
-                    kind.read(self.constants.len() - 1)
+                Expr::Value(kind) => {
+                    self.values.push(id);
+                    kind.read(self.values.len() - 1)
                 }
                 Expr::Literal(value) => format!("{value}u"),
                 Expr::Call {
@@ -925,7 +925,7 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
         names: vec![None; exprs.len()],
         body: String::new(),
         libraries: Vec::new(),
-        constants: Vec::new(),
+        values: Vec::new(),
         textures: Vec::new(),
         locals: 0,
     };
@@ -945,7 +945,7 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
     let structure = structure(&wgsl, settings);
     Generated {
         wgsl: wgsl.into(),
-        constants: writer.constants,
+        values: writer.values,
         textures: writer.textures,
         structure,
     }
@@ -956,10 +956,10 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
 pub fn validate(wgsl: &str) -> Result<(), String> {
     let source = format!(
         "{MATERIAL_INTERFACE}
-@group(0) @binding(0) var<storage, read> constants: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> values: array<vec4<f32>>;
 
-fn material_constant(index: u32) -> vec4<f32> {{
-    return constants[index];
+fn material_value(index: u32) -> vec4<f32> {{
+    return values[index];
 }}
 
 @group(0) @binding(1) var picture: texture_2d<f32>;
@@ -992,7 +992,7 @@ fn fs_validate(@location(0) position: vec3<f32>) -> @location(0) vec4<f32> {{
 }
 
 /// A material of a [`Program`](crate::program::Program), which outputs of
-/// it are drawn with. Its constants are hidden outputs of the program, so
+/// it are drawn with. Its values are hidden outputs of the program, so
 /// they are computed like any value, and a graph which calls the program
 /// gets them back like any output.
 #[derive(Debug, Clone, PartialEq)]
@@ -1002,10 +1002,10 @@ pub struct MaterialDecl {
     /// See [`Generated::structure`].
     pub structure: u64,
     pub settings: MaterialSettings,
-    /// The outputs of the program which are its constants, by the index
+    /// The outputs of the program which are its values, by the index
     /// the shader reads them at. Each is a single `f32`, `vec3` or `u32`,
-    /// see [`ConstantKind`].
-    pub constants: Box<[u32]>,
+    /// see [`ValueKind`].
+    pub values: Box<[u32]>,
     /// See [`Generated::textures`].
     pub textures: Box<[TextureDecl]>,
     /// Whether it can be baked, and into how large images, see

@@ -12,7 +12,7 @@ use godot::{
     register::info::{PropertyHint, PropertyUsageFlags},
 };
 use oneiroi::glam::Vec2;
-use oneiroi_document::{CurveDrawing, CurveView, remove_point};
+use oneiroi_document::{CurveDrawing, CurveInfo, remove_point};
 
 use super::values::OneiroiNodeValues;
 
@@ -36,8 +36,8 @@ fn to_godot(point: Vec2) -> Vector2 {
 #[derive(Clone, Copy)]
 struct Dragged {
     index: usize,
-    /// What was shown when that began, see [`CurveView::dragged`].
-    began: CurveView,
+    /// What was shown when that began, see [`CurveInfo::dragged`].
+    began: CurveInfo,
     moved: bool,
 }
 
@@ -62,9 +62,9 @@ impl OneiroiCurve {
 }
 
 impl OneiroiCurve {
-    fn view(&self, points: &[Vec2]) -> CurveView {
+    fn info(&self, points: &[Vec2]) -> CurveInfo {
         let size = self.base().get_size();
-        CurveView::new(points, Vec2::new(size.x, size.y), self.scale)
+        CurveInfo::new(points, Vec2::new(size.x, size.y), self.scale)
     }
 
     fn show(&mut self, drawing: Option<CurveDrawing>) {
@@ -92,14 +92,14 @@ impl OneiroiCurve {
         let mut points = drawing.points.clone();
         let at = event.get_position();
         let at = Vec2::new(at.x, at.y);
-        let view = self.view(&points);
-        let picked = view.picked(&points, at);
+        let info = self.info(&points);
+        let picked = info.picked(&points, at);
         match (event.get_button_index(), event.is_pressed()) {
             (MouseButton::LEFT, true) => {
-                let index = picked.unwrap_or_else(|| view.add(&mut points, at));
+                let index = picked.unwrap_or_else(|| info.add(&mut points, at));
                 self.dragged = Some(Dragged {
                     index,
-                    began: view,
+                    began: info,
                     moved: false,
                 });
                 if picked.is_none() {
@@ -175,7 +175,7 @@ impl IControl for OneiroiCurve {
         let Some(drawing) = self.drawing.clone() else {
             return;
         };
-        let (scale, view) = (self.scale, self.view(&drawing.points));
+        let (scale, info) = (self.scale, self.info(&drawing.points));
         let mut base = self.base_mut();
         let color = |name: &str| base.get_theme_color_ex(name).theme_type("Editor").done();
         let (dark, accent) = (color("dark_color_1"), color("accent_color"));
@@ -189,15 +189,15 @@ impl IControl for OneiroiCurve {
         let faint = text.with_alpha(0.2);
         let quarters = (0..=4).map(|quarter| {
             let x = quarter as f32 / 4.0;
-            [Vec2::new(x, view.min.y), Vec2::new(x, view.max.y)]
+            [Vec2::new(x, info.min.y), Vec2::new(x, info.max.y)]
         });
-        let ends = [0.0, 1.0].map(|y| [Vec2::new(view.min.x, y), Vec2::new(view.max.x, y)]);
+        let ends = [0.0, 1.0].map(|y| [Vec2::new(info.min.x, y), Vec2::new(info.max.x, y)]);
         for [from, to] in quarters.chain(ends) {
-            let [from, to] = [from, to].map(|point| to_godot(view.to_screen(point)));
+            let [from, to] = [from, to].map(|point| to_godot(info.to_screen(point)));
             base.draw_line(from, to, faint);
         }
         let line = drawing.line().into_iter();
-        let line: PackedVector2Array = line.map(|point| to_godot(view.to_screen(point))).collect();
+        let line: PackedVector2Array = line.map(|point| to_godot(info.to_screen(point))).collect();
         if line.len() > 1 {
             base.draw_polyline_ex(&line, accent)
                 .width(2.0 * scale)
@@ -206,7 +206,7 @@ impl IControl for OneiroiCurve {
         }
         let half = Vector2::splat(3.5 * scale);
         for point in &drawing.points {
-            let at = to_godot(view.to_screen(*point));
+            let at = to_godot(info.to_screen(*point));
             base.draw_rect(Rect2::new(at - half, half * 2.0), text);
         }
     }

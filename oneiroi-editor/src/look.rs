@@ -8,7 +8,7 @@ use oneiroi_core::node::Items;
 use oneiroi_nodes::meta::{Hue, Kind};
 
 use crate::{
-    document::{Document, PortView},
+    document::{Document, PinInfo},
     style::MUTED,
 };
 
@@ -57,7 +57,7 @@ pub fn fill(kinds: &[Kind]) -> PinFill {
     }
 }
 
-pub fn pin_look(document: &Document, port: &PortView) -> PinLook {
+pub fn pin_look(document: &Document, port: &PinInfo) -> PinLook {
     let kinds = document.kinds(port);
     PinLook {
         color: color(Kind::text_of(&kinds).hue),
@@ -66,8 +66,8 @@ pub fn pin_look(document: &Document, port: &PortView) -> PinLook {
     }
 }
 
-/// The look of the pin of an input: faint where it is [optional](PortView::optional).
-pub fn input_look(document: &Document, port: &PortView) -> PinLook {
+/// The look of the pin of an input: faint where it is [optional](PinInfo::optional).
+pub fn input_look(document: &Document, port: &PinInfo) -> PinLook {
     let mut look = pin_look(document, port);
     if port.optional() {
         look.color.a = 0.45;
@@ -98,7 +98,7 @@ mod tests {
 
     /// The brackets of a pin which carries `ty`.
     fn brackets_of(cardinality: Cardinality, ty: TypeInfo) -> PinBrackets {
-        let port = PortView::new("port", PinType::Exact(ty), cardinality);
+        let port = PinInfo::new("port", PinType::Exact(ty), cardinality);
         brackets(Document::example().items(&port))
     }
 
@@ -132,12 +132,12 @@ mod tests {
     }
 
     /// The output called `port` of the first node `id` of graph `graph`.
-    fn output(document: &mut Document, graph: &str, id: &str, port: &str) -> PortView {
+    fn output(document: &mut Document, graph: &str, id: &str, port: &str) -> PinInfo {
         assert!(document.open(graph));
         let is_it = |kind: &NodeKind| matches!(kind, NodeKind::Node(name) | NodeKind::Graph(name) if name == id);
         let mut nodes = document.graph().nodes();
         let node = nodes.find(|(_, node)| is_it(&node.kind)).unwrap().0;
-        let view = document.view(node).unwrap();
+        let view = document.info(node).unwrap();
         view.outputs
             .iter()
             .find(|output| output.name == port)
@@ -148,12 +148,12 @@ mod tests {
     #[test]
     fn a_pin_shows_what_goes_through_it_here() {
         let mut document = Document::example();
-        // A tree is all of its parts, in the materials they have. The wood is of
+        // A tree is all of its members, in the materials they have. The wood is of
         // one material, and so are the blossoms on it.
         let tree = output(&mut document, "meadow", "cherry tree", "tree");
         let tip = document.port_tip(&tree);
         assert!(
-            tip.starts_with("**Tree** · Surface, 7 parts, 2 materials"),
+            tip.starts_with("**Tree** · Surface, 7 members, 2 materials"),
             "{tip}"
         );
         // Points spread over a surface are kept as a recipe, and are many.
@@ -182,7 +182,7 @@ mod tests {
                 .0
         };
         let sweep = find(&document, "curve.sweep");
-        let view = document.view(sweep).unwrap();
+        let view = document.info(sweep).unwrap();
         // A curve is one, however many segments it has, and a circle is one as
         // well.
         for input in &view.inputs[..2] {
@@ -206,7 +206,7 @@ mod tests {
         // A Transform takes any shape, and gives what it was given.
         let moved = document.add(NodeKind::Node("instance.transform".into()), [0.0, 0.0]);
         let shown = |document: &Document| {
-            let view = document.view(moved).unwrap();
+            let view = document.info(moved).unwrap();
             [&view.inputs[0], &view.outputs[0]].map(|port| pin_look(document, port))
         };
         let [takes, gives] = shown(&document);
