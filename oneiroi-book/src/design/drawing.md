@@ -723,7 +723,7 @@ saves about 1 ms per frame in the meadow.
 | A quad worked out in each of its corners | It needed no memory, but the city from above took 5.10 instead of 2.88 ms |
 | The point of a quad worked out once as well, with 48 bytes for each | The prototype did, and was slower than 16 bytes, where the point is found again from the row of the reference: 3.28 instead of 2.88 ms for the city from above, and 1.28 instead of 1.19 ms for the forest |
 | 4 reads of the shadow map instead of 9 | Between texels, four reads with weights are the same filter as nine. The picture was the same, but the frame took between as long and 6% longer on an RX 7800 XT |
-| Drawing only the depth first | Every surface goes through the vertices twice, and in the city and the forest those are what takes long: the draw took 19 to 84% longer on an RX 7800 XT. Only a palace from close by was 6% faster |
+| Drawing only the depth first | Every surface goes through the vertices twice, and in the city and the forest those are what takes long. The draw took 19 to 84% longer on an RX 7800 XT in the city, the forest and the meadow, and only a palace from close by was 6% faster |
 | Drawing what has fewer references first | It shaded 42% more pixels of the city, as the ground came first. The best order of values, found by hand, saves up to 22% of a frame in a palace and 12% in the city, and 0 to 4% elsewhere. No rule is known which finds it |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
 | Thinning out from 3 or 4 pixels on, now that a reference is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
