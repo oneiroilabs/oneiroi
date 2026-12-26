@@ -14,6 +14,7 @@
 # Design
 
 - [Design decisions](./design/overview.md)
+    - [Terminology](./design/terminology.md)
     - [Crates](./design/crates.md)
     - [Files](./design/files.md)
     - [Bevy](./design/bevy.md)
