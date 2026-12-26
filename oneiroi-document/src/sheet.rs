@@ -14,7 +14,7 @@ use oneiroi_core::{
     engine::{CpuExecutor, Engine, Instance},
     key::ContentKey,
     node::NodeRegistry,
-    types::{CopyTotal, Field, FieldType, Layout, Scalar, TypeInfo},
+    types::{Field, FieldType, Layout, ReferenceTotal, Scalar, TypeInfo},
 };
 use oneiroi_graph::{Context, Library, LowerError, NodeId};
 use oneiroi_nodes::meta::label_of;
@@ -50,8 +50,8 @@ pub struct Table {
     pub rows: usize,
     /// How many groups the rows are in, if they are.
     pub groups: Option<usize>,
-    /// How many copies the rows stand for, if they are copies.
-    pub copies: Option<u32>,
+    /// How many references the rows stand for, if they are references.
+    pub references: Option<u32>,
     /// Where the groups of the rows which are kept start.
     starts: Vec<u32>,
     words: Vec<u32>,
@@ -96,7 +96,7 @@ fn number(value: f32) -> String {
 pub struct SheetValues {
     /// The node it is of, or the whole graph.
     pub node: Option<NodeId>,
-    /// One for each output, and for the shape which is copied: none of what is worked out for
+    /// One for each output, and for the prototype: none of what is worked out for
     /// each pixel. Or why the graph does not run.
     pub tables: Result<Vec<Table>, String>,
 }
@@ -266,7 +266,7 @@ fn run(
     tables
 }
 
-/// The table of an output, and one of the shape if it is copies of one.
+/// The table of an output, and one of the shape if it is references to one.
 fn tables_of(
     engine: &Engine<CpuExecutor>,
     instance: &Instance,
@@ -281,8 +281,8 @@ fn tables_of(
         let groups = engine.groups_key_at(instance, index).and_then(words);
         if let Some(mut table) = words(key).and_then(|read| table(label.into(), ty, read, groups)) {
             let total = engine.total_key_at(instance, index).and_then(words);
-            let total = total.map(CopyTotal::of_words);
-            table.copies = total.map(|total| total.copies(table.rows as u32));
+            let total = total.map(ReferenceTotal::of_words);
+            table.references = total.map(|total| total.references(table.rows as u32));
             tables.push(table);
         }
     }
@@ -290,7 +290,7 @@ fn tables_of(
         && let Some((elements, groups)) = engine.prototype_keys_at(instance, index)
         && let Some(read) = words(elements)
     {
-        let label = format!("{label}: what is copied");
+        let label = format!("{label}: prototype");
         tables.extend(table(label, *shape, read, words(groups)));
     }
     tables
@@ -312,7 +312,7 @@ fn table(label: String, ty: TypeInfo, words: &[u32], groups: Option<&[u32]>) -> 
         ty,
         rows,
         groups: starts.map(<[u32]>::len),
-        copies: None,
+        references: None,
         starts: seen.unwrap_or_default(),
         words: words.get(..kept * row)?.to_vec(),
     })

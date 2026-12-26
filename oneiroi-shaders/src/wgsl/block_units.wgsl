@@ -13,7 +13,7 @@ fn cs_units(
     let section = unit - at_place * args.sections.count;
     let place = row_at(args.places_offset + at_place * ROW_WORDS);
     let seen = cluster_seen(cluster_at(clusters[args.clusters + section], place.transform));
-    // The last copies which stay are drawn at most so many times as large.
+    // The last references which stay are drawn at most so many times as large.
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
         return;
     }

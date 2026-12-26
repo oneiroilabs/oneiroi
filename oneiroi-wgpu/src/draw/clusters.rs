@@ -1,4 +1,4 @@
-//! The clusters of copies: spheres around those whose rows are next to each other,
+//! The clusters of references: spheres around those whose rows are next to each other,
 //! which tell the culling what it can leave out without reading a row.
 
 use std::sync::{
@@ -7,25 +7,25 @@ use std::sync::{
 };
 
 use oneiroi_core::key::ContentKey;
-use oneiroi_shaders::{CLUSTER_COPIES, CLUSTER_WORDS};
+use oneiroi_shaders::{CLUSTER_REFERENCES, CLUSTER_WORDS};
 
 use super::{
-    DrawStage, bound::whole, copies::Copied, cull::CullPipelines, prepare::Preparing,
+    DrawStage, bound::whole, cull::CullPipelines, prepare::Preparing, references::Referenced,
     uniforms::BufferRange, view::ViewClusters,
 };
 
-/// Fewer copies than that are culled one by one. With ten thousand or so the culling
+/// Fewer references than that are culled one by one. With ten thousand or so the culling
 /// waits for memory rather than being busy with it, and a cluster has to be read
 /// before the first row is.
-const CLUSTERED_COPIES: u32 = 1 << 16;
+const CLUSTERED_REFERENCES: u32 = 1 << 16;
 
-/// What copies are known by: the rows, and the elements and groups of their shape.
+/// What references are known by: the rows, and the elements and groups of their shape.
 /// The same clusters hold for all with the same one, wherever they are.
-pub type CopiesKey = (ContentKey, (ContentKey, ContentKey));
+pub type ReferencesKey = (ContentKey, (ContentKey, ContentKey));
 
 /// The clusters of one value, which all of its views share.
 pub(super) struct Clusters {
-    key: CopiesKey,
+    key: ReferencesKey,
     buffer: wgpu::Buffer,
     /// For the shader which culls with them.
     bind_group: wgpu::BindGroup,
@@ -38,7 +38,7 @@ pub(super) struct UsedClusters {
     clusters: Arc<Clusters>,
     /// What finds them, if nothing did when the view was prepared.
     find: Option<wgpu::BindGroup>,
-    copies: u32,
+    references: u32,
 }
 
 impl UsedClusters {
@@ -57,22 +57,25 @@ impl UsedClusters {
         }
         pass.set_pipeline(&pipelines.find_clusters);
         pass.set_bind_group(0, find, &[]);
-        let (x, y) = super::work::wrapped(self.copies, CLUSTER_COPIES);
+        let (x, y) = super::work::wrapped(self.references, CLUSTER_REFERENCES);
         pass.dispatch_workgroups(x, y, 1);
     }
 }
 
 impl DrawStage {
-    /// The clusters of `copied`, from the second time in a row a view shows the same
+    /// The clusters of `referenced`, from the second time in a row a view shows the same
     /// ones: while they change with every frame, finding them would take longer
     /// than they save. What is drawn is the same with and without.
     pub(super) fn clusters(
         &mut self,
         preparing: &Preparing<'_>,
-        copied: &Copied<'_>,
+        referenced: &Referenced<'_>,
     ) -> Option<Arc<Clusters>> {
         let slot = &mut self.views[preparing.index].clusters;
-        let Some(key) = copied.key.filter(|_| copied.count >= CLUSTERED_COPIES) else {
+        let Some(key) = referenced
+            .key
+            .filter(|_| referenced.count >= CLUSTERED_REFERENCES)
+        else {
             *slot = None;
             return None;
         };
@@ -93,7 +96,7 @@ impl DrawStage {
                 .find(|clusters| clusters.key == key);
         }
         if slot.clusters.is_none() && stays {
-            let clusters = u64::from(copied.count.div_ceil(CLUSTER_COPIES));
+            let clusters = u64::from(referenced.count.div_ceil(CLUSTER_REFERENCES));
             let device = preparing.device;
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Clusters"),
@@ -118,12 +121,12 @@ impl DrawStage {
         slot.clusters.clone()
     }
 
-    /// What a view needs to cull `copied` with `clusters`: `args` are those of its
+    /// What a view needs to cull `referenced` with `clusters`: `args` are those of its
     /// culling, and `spheres` the ones of the shape.
     pub(super) fn use_clusters(
         &self,
         device: &wgpu::Device,
-        copied: &Copied<'_>,
+        referenced: &Referenced<'_>,
         clusters: Arc<Clusters>,
         args: &BufferRange,
         spheres: &wgpu::Buffer,
@@ -134,7 +137,7 @@ impl DrawStage {
                 label: Some("Oneiroi Find Clusters"),
                 layout: &pipelines.find_layout,
                 entries: &[
-                    copied.rows.0.entry(0),
+                    referenced.rows.0.entry(0),
                     args.entry(1),
                     whole(2, spheres),
                     whole(6, &clusters.buffer),
@@ -144,7 +147,7 @@ impl DrawStage {
         UsedClusters {
             clusters,
             find,
-            copies: copied.count,
+            references: referenced.count,
         }
     }
 }

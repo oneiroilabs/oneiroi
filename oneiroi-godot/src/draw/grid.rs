@@ -6,7 +6,7 @@ use godot::{
     classes::{ArrayMesh, mesh},
     prelude::*,
 };
-use oneiroi::shaders::{Grids, PIECE_GRIDS, PIECE_SIZES, copy_mesh};
+use oneiroi::shaders::{Grids, PIECE_GRIDS, PIECE_SIZES, reference_mesh};
 
 /// The meshes, each made when something needs it first: Godot draws all of a mesh, and an
 /// empty draw takes 0.4 µs with D3D12.
@@ -14,7 +14,7 @@ use oneiroi::shaders::{Grids, PIECE_GRIDS, PIECE_SIZES, copy_mesh};
 pub(super) struct Meshes([OnceCell<Gd<ArrayMesh>>; 3]);
 
 impl Meshes {
-    /// How many grids for whole copies the mesh has for a surface which needs `grids`: none,
+    /// How many grids for whole references the mesh has for a surface which needs `grids`: none,
     /// one for all that is flat, or all of them. Every mesh has its own corners, up to 10 MB
     /// of them.
     pub fn grids(grids: Option<&Grids>) -> u32 {
@@ -34,7 +34,7 @@ impl Meshes {
 /// Makes a surface for each of the [`PIECE_SIZES`], a grid of `1 << size` cells of
 /// four vertices. Where they go is up to the shader, see
 /// [`spatial`](super::shader::spatial), so a grid may be as long as it is wide or
-/// any other way. Behind them is one for each of the `whole` first draws of whole copies, see [`copy_mesh`].
+/// any other way. Behind them is one for each of the `whole` first draws of whole references, see [`reference_mesh`].
 fn mesh_with(whole: u32) -> Gd<ArrayMesh> {
     let mut grids = ArrayMesh::new_gd();
     for size in 0..PIECE_SIZES {
@@ -46,7 +46,7 @@ fn mesh_with(whole: u32) -> Gd<ArrayMesh> {
             (0..cells).flat_map(|cell| [0, 2, 1, 1, 2, 3].map(|corner| (cell * 4 + corner) as i32));
         add(&mut grids, points, indices);
     }
-    let (corners, indices) = copy_mesh();
+    let (corners, indices) = reference_mesh();
     for draw in PIECE_SIZES..PIECE_SIZES + whole {
         let points = corners.iter();
         let points =

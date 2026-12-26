@@ -545,7 +545,7 @@ mod staying_on_the_gpu {
         engine.add_program(b.finish())
     }
 
-    fn reference(points: Option<&[ControlPoint]>) -> (Vec<Vec3>, Vec<f32>) {
+    fn baseline(points: Option<&[ControlPoint]>) -> (Vec<Vec3>, Vec<f32>) {
         let mut cpu = Engine::default();
         let program = chain(&mut cpu, &ON_CPU);
         let mut instance = cpu.instantiate(program);
@@ -582,7 +582,7 @@ mod staying_on_the_gpu {
 
         // Only what is asked for is brought back.
         let positions = gpu.fetch::<Vec3>(&instance, "positions").unwrap().to_vec();
-        close(&positions, &reference(None).0);
+        close(&positions, &baseline(None).0);
         assert_eq!(gpu.executor().stats().downloads, 1);
         assert!(gpu.read::<Pose>(&instance, "frames").is_none());
 
@@ -605,7 +605,7 @@ mod staying_on_the_gpu {
         assert_eq!(counts(gpu.executor().stats()), (2, 1, 3, 1));
         close(
             gpu.read::<Vec3>(&instance, "positions").unwrap(),
-            &reference(None).0,
+            &baseline(None).0,
         );
     }
 
@@ -641,7 +641,7 @@ mod staying_on_the_gpu {
         assert_eq!(gpu.executor().stats().downloads, 0);
         close(
             gpu.fetch::<Vec3>(&instance, "positions").unwrap(),
-            &reference(None).0,
+            &baseline(None).0,
         );
         assert_eq!(gpu.executor().stats().downloads, 1);
     }
@@ -667,12 +667,12 @@ mod staying_on_the_gpu {
             gpu.evaluate([&mut other]);
             close(
                 gpu.fetch::<Vec3>(&other, "positions").unwrap(),
-                &reference(Some(&moved)).0,
+                &baseline(Some(&moved)).0,
             );
         }
 
         let poses = gpu.fetch::<Pose>(&first, "frames").unwrap();
-        assert_close(bytemuck::cast_slice(poses), &reference(None).1);
+        assert_close(bytemuck::cast_slice(poses), &baseline(None).1);
     }
 }
 
@@ -1134,11 +1134,11 @@ fn many_small_uploads_leave_what_only_the_gpu_has_alone() {
     let id = program(&mut cpu);
     for (x, instance) in kept.iter().chain(&new).enumerate().step_by(7) {
         let x = if x < COUNT { x } else { COUNT + x };
-        let mut reference = curve(&mut cpu, id, x);
-        cpu.evaluate([&mut reference]);
+        let mut baseline = curve(&mut cpu, id, x);
+        cpu.evaluate([&mut baseline]);
         let [gpu, cpu] = [
             gpu.fetch::<CurveSegment>(instance, "segments"),
-            cpu.fetch::<CurveSegment>(&reference, "segments"),
+            cpu.fetch::<CurveSegment>(&baseline, "segments"),
         ]
         .map(|segments| bytemuck::cast_slice::<_, f32>(segments.unwrap()).to_vec());
         for (gpu, cpu) in gpu.iter().zip(&cpu) {

@@ -30,7 +30,7 @@ pub const ROTATE_WGSL: &str = include_str!("wgsl/rotate.wgsl");
 /// quaternion. Needs [`ROTATE_WGSL`].
 pub const SIMILARITY_WGSL: &str = include_str!("wgsl/similarity.wgsl");
 
-/// `aligned_rotation`, how an [`Align`] turns a copy. Needs
+/// `aligned_rotation`, how an [`Align`] turns a reference. Needs
 /// [`SIMILARITY_WGSL`].
 pub const ALIGNED_WGSL: &str = crate::wgsl!(Align::WGSL, include_str!("wgsl/aligned.wgsl"));
 
@@ -44,7 +44,7 @@ pub const SURFACE_POINT: &str = "struct SurfacePoint {
 /// `pcg`, a hash which scatters neighbouring numbers.
 pub const PCG: &str = include_str!("wgsl/pcg.wgsl");
 
-/// `varied_scale` and `varied_rotation`, how the copies of a shape differ
+/// `varied_scale` and `varied_rotation`, how the references to a shape differ
 /// from each other. Needs [`ALIGNED_WGSL`] and [`PCG`].
 pub const VARIED_WGSL: &str = include_str!("wgsl/varied.wgsl");
 

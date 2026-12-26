@@ -11,7 +11,7 @@ use oneiroi_core::{
     node::{Cardinality, NodeDef, NodeRegistry},
     program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
     store::{ContentKey, Store},
-    types::{CopyRow, CopyTable, CopyTotal, Scalar},
+    types::{ReferenceRow, ReferenceTable, ReferenceTotal, Scalar},
 };
 use oneiroi_wgpu::GpuExecutor;
 
@@ -187,7 +187,7 @@ fn check(nodes: impl Iterator<Item = &'static NodeDef>) {
             cpu.evaluate([&mut b]);
 
             for (output, port) in node.outputs.iter().enumerate() {
-                // How the rows are to be read, for copies.
+                // How the rows are to be read, for references.
                 let total = |key: Option<ContentKey>, store: &Store| {
                     key.map(|key| store.read::<u32>(key).map(<[u32]>::to_vec))
                 };
@@ -222,10 +222,10 @@ fn check(nodes: impl Iterator<Item = &'static NodeDef>) {
     assert!(checked > 0);
 }
 
-/// Copies kept as places of a block are the ones a row for each would be: put onto
+/// References kept as places of a block are the ones a row for each would be: put onto
 /// points and moved, they are where they were, in the same order, with the same elements.
 #[test]
-fn copies_in_places_are_the_same_copies() {
+fn references_in_places_are_the_same_references() {
     let (mut written_out, mut in_places) = (NodeRegistry::new(), NodeRegistry::with_places());
     oneiroi_nodes::register(&mut written_out);
     oneiroi_nodes::register(&mut in_places);
@@ -243,40 +243,44 @@ fn copies_in_places_are_the_same_copies() {
                 engine.evaluate([&mut instance]);
                 let name = node.outputs[0].name;
                 let key = engine.total_key_at(&instance, 0).unwrap();
-                let total = CopyTotal::of_words(engine.store().read::<u32>(key).unwrap());
-                let rows = engine.read::<CopyRow>(&instance, name).unwrap();
-                let copies: Vec<CopyRow> = CopyTable::new(rows, total).iter().collect();
-                assert_eq!(copies.len(), total.copies(rows.len() as u32) as usize);
+                let total = ReferenceTotal::of_words(engine.store().read::<u32>(key).unwrap());
+                let rows = engine.read::<ReferenceRow>(&instance, name).unwrap();
+                let references: Vec<ReferenceRow> =
+                    ReferenceTable::new(rows, total).iter().collect();
+                assert_eq!(
+                    references.len(),
+                    total.references(rows.len() as u32) as usize
+                );
                 let groups = engine.groups(&instance, name).map(<[u32]>::to_vec);
-                (rows.len(), copies, total, groups)
+                (rows.len(), references, total, groups)
             };
-            let (rows, copies, total, groups) = run(node, &example);
+            let (rows, references, total, groups) = run(node, &example);
             // The same input with a row for each.
-            let of_copies = node
+            let of_references = node
                 .inputs
                 .iter()
                 .position(|port| port.ty.prototype.is_some());
-            let (input, last) = (of_copies.unwrap(), example.len() - 1);
-            let given = CopyTotal::of_words(&example[last]);
-            let table: Vec<CopyRow> = bytemuck::pod_collect_to_vec(&example[input]);
-            let table: Vec<CopyRow> = CopyTable::new(&table, given).iter().collect();
+            let (input, last) = (of_references.unwrap(), example.len() - 1);
+            let given = ReferenceTotal::of_words(&example[last]);
+            let table: Vec<ReferenceRow> = bytemuck::pod_collect_to_vec(&example[input]);
+            let table: Vec<ReferenceRow> = ReferenceTable::new(&table, given).iter().collect();
             example[input] = bytemuck::cast_slice(&table).to_vec();
-            example[last] = CopyTotal::single(table.len() as u32, given.elements).words();
+            example[last] = ReferenceTotal::single(table.len() as u32, given.elements).words();
             let (expected_rows, expected, plain, expected_groups) =
                 run(written_out.get(&id).unwrap(), &example);
 
             assert_eq!(plain.places, 0);
-            assert_eq!(copies.len(), expected.len());
+            assert_eq!(references.len(), expected.len());
             assert_eq!(total.elements, plain.elements);
             assert_eq!(groups, expected_groups);
             assert_eq!(expected_rows, expected.len());
-            for (at, (copy, expected)) in copies.iter().zip(&expected).enumerate() {
+            for (at, (reference, expected)) in references.iter().zip(&expected).enumerate() {
                 assert_eq!(
-                    (copy.group, copy.first),
+                    (reference.group, reference.first),
                     (expected.group, expected.first),
                     "{at}"
                 );
-                let (a, b) = (copy.transform, expected.transform);
+                let (a, b) = (reference.transform, expected.transform);
                 assert!(
                     a.offset.distance(b.offset) <= 1e-5 * b.offset.length().max(1.0),
                     "{at}"
@@ -289,9 +293,9 @@ fn copies_in_places_are_the_same_copies() {
             if total.places > 0 {
                 kept += 1;
                 assert!(
-                    rows * 4 < copies.len().max(64),
+                    rows * 4 < references.len().max(64),
                     "{rows} rows for {}",
-                    copies.len()
+                    references.len()
                 );
             }
         }

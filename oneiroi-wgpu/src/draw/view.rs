@@ -5,12 +5,12 @@ use std::sync::{Arc, atomic::AtomicBool};
 use super::{
     blocks::{Blocks, Dispatch},
     bound::Bound,
-    clusters::{Clusters, CopiesKey, UsedClusters},
-    copies::CopyBindings,
+    clusters::{Clusters, ReferencesKey, UsedClusters},
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
     pipelines::{DrawKey, GridBuffers},
+    references::ReferenceBindings,
     scatter::Scattering,
     uniforms::BufferRange,
 };
@@ -36,7 +36,7 @@ pub(super) enum Draw {
 }
 
 impl Draw {
-    /// How many of each copy it draws, if its detail is fixed.
+    /// How many of each reference it draws, if its detail is fixed.
     pub(super) fn vertices(&self) -> u32 {
         match self {
             Self::Vertices { vertices, .. } => *vertices,
@@ -64,30 +64,30 @@ pub(super) struct Prepared {
     pub(super) work: Work,
 }
 
-/// The culling of copies.
+/// The culling of references.
 pub(super) enum CullWork {
     Each(EachWork),
     Blocks(BlockWork),
 }
 
-/// The culling of copies one by one.
+/// The culling of references one by one.
 pub(super) struct EachWork {
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) by: CullBy,
-    /// How many copies it goes over.
-    pub(super) copies: u32,
+    /// How many references it goes over.
+    pub(super) references: u32,
     /// Whether the draw reads its arguments from what it finds.
     pub(super) finishes: bool,
 }
 
-/// How copies are culled one by one.
+/// How references are culled one by one.
 pub(super) enum CullBy {
     Rows,
     Clusters(UsedClusters),
     Places,
 }
 
-/// The culling of copies which are places of a block, see
+/// The culling of references which are places of a block, see
 /// [`cull_blocks`](oneiroi_shaders::cull_blocks).
 pub(super) struct BlockWork {
     pub(super) bind_group: wgpu::BindGroup,
@@ -116,12 +116,12 @@ pub(super) struct OuterWork {
     pub(super) rows: u32,
 }
 
-/// What a view computes before it is drawn: the culling of copies
+/// What a view computes before it is drawn: the culling of references
 /// and the LOD prepass. It is handed over for all views together, once a
 /// frame, right before the draw, see [`DrawStage::record_work`](super::DrawStage::record_work).
 pub(super) struct Work {
     pub(super) cull: Option<CullWork>,
-    /// What makes the copies on points of the view, instead of culling.
+    /// What makes the references on points of the view, instead of culling.
     pub(super) scatter: Option<ScatterWork>,
     /// What the LOD prepass of the view binds.
     pub(super) prepass: Option<ViewPrepass>,
@@ -131,7 +131,7 @@ pub(super) struct Work {
     pub(super) batches: u32,
 }
 
-/// What makes the copies on points of a view: the generator of which type
+/// What makes the references on points of a view: the generator of which type
 /// of surface, its bind group, over how many elements, and the buffers it
 /// clears and copies its arguments out of.
 pub(super) struct ScatterWork {
@@ -143,9 +143,9 @@ pub(super) struct ScatterWork {
     pub(super) visible: wgpu::Buffer,
 }
 
-/// The copies a view showed last, and their clusters once it has any.
+/// The references a view showed last, and their clusters once it has any.
 pub(super) struct ViewClusters {
-    pub(super) key: CopiesKey,
+    pub(super) key: ReferencesKey,
     pub(super) clusters: Option<Arc<Clusters>>,
 }
 
@@ -162,7 +162,7 @@ pub(super) struct View {
     pub(super) blocks: Option<Blocks>,
     pub(super) blocks_bound: Bound<BlockKey>,
     pub(super) lod: Option<LodBuffers>,
-    /// What makes copies on points.
+    /// What makes references on points.
     pub(super) scattering: Option<Scattering>,
     pub(super) scatter_bound: Bound<ScatterKey>,
     /// Where the constants of its materials are, an entry each, see
@@ -185,13 +185,13 @@ pub(super) struct BindKey {
     pub(super) pipeline: DrawKey,
     pub(super) page: wgpu::Buffer,
     pub(super) args: BufferRange,
-    pub(super) copy_bindings: Option<CopyBindings>,
+    pub(super) reference_bindings: Option<ReferenceBindings>,
     /// The records of the prepass, which are made anew with the sorted
     /// list when they grow, and the state, made anew for more batches.
     pub(super) records: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
-/// What the bind group of the culling of copies is made of.
+/// What the bind group of the culling of references is made of.
 #[derive(PartialEq)]
 pub(super) struct CullKey {
     /// The rows, or the page they are in.
@@ -200,7 +200,7 @@ pub(super) struct CullKey {
     pub(super) table: wgpu::Buffer,
     pub(super) args: BufferRange,
     pub(super) spheres: wgpu::Buffer,
-    /// Where the copies which are seen go. The arguments of the draw are
+    /// Where the references which are seen go. The arguments of the draw are
     /// made anew together with it.
     pub(super) visible: wgpu::Buffer,
 }
@@ -219,7 +219,7 @@ pub(super) struct BlockKey {
     pub(super) opened: Option<wgpu::Buffer>,
 }
 
-/// What the bind group of the generator of copies on points is made of.
+/// What the bind group of the generator of references on points is made of.
 #[derive(PartialEq)]
 pub(super) struct ScatterKey {
     /// The page of what the points are spread over.

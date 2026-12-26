@@ -122,13 +122,13 @@ mod tests {
         assert_eq!(brackets_of(Cardinality::Many, pose), PinBrackets::Square);
         assert_eq!(brackets_of(Cardinality::Grouped, pose), PinBrackets::Curly);
         assert_eq!(brackets_of(Cardinality::One, f32::INFO), PinBrackets::None);
-        // Copies are a list of shapes, and one which was only moved is one.
-        let copies = Circle::COPIES;
+        // References are a list of shapes, and one which was only moved is one.
+        let references = Circle::REFERENCES;
         assert_eq!(
-            brackets_of(Cardinality::Grouped, copies),
+            brackets_of(Cardinality::Grouped, references),
             PinBrackets::Square
         );
-        assert_eq!(brackets_of(Cardinality::One, copies), PinBrackets::None);
+        assert_eq!(brackets_of(Cardinality::One, references), PinBrackets::None);
     }
 
     /// The output called `port` of the first node `id` of graph `graph`.

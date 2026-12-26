@@ -1,18 +1,18 @@
-// Fewer but larger copies far away: leaves and blossoms of a few pixels each
+// Fewer but larger references far away: leaves and blossoms of a few pixels each
 // say no more than half as many which cover as much. Which ones stay
-// follows from a number of each copy, so coming closer only adds some, and
+// follows from a number of each reference, so coming closer only adds some, and
 // none ever jumps.
 
-// The least part of the copies which stay if there is room for them: the others are drawn four times
+// The least part of the references which stay if there is room for them: the others are drawn four times
 // as large then, and get smaller again from there on.
 const THIN_LEAST: f32 = 0.0625;
 
-// How much of the copies grows in at a time, against those which are there.
+// How much of the references grows in at a time, against those which are there.
 const THIN_GROWING: f32 = 0.25;
 
-// How many times its size the copy at `place` is drawn at, which is `pixels` across: 0
-// if it is left out. On average all copies cover as much as they would
-// without it. Places are from 0 for the first copy to stay to 1 for the last.
+// How many times its size the reference at `place` is drawn at, which is `pixels` across: 0
+// if it is left out. On average all references cover as much as they would
+// without it. Places are from 0 for the first reference to stay to 1 for the last.
 fn thinned_size(place: f32, pixels: f32) -> f32 {
     if (pixels >= thin_pixels()) {
         return 1.0;
@@ -27,13 +27,13 @@ fn thinned_size(place: f32, pixels: f32) -> f32 {
     return grown / sqrt(full + partly);
 }
 
-// Whether the copy at `place` is left out if it is `pixels` across, and so is it if it is
+// Whether the reference at `place` is left out if it is `pixels` across, and so is it if it is
 // smaller.
 fn thinned_out(place: f32, pixels: f32) -> bool {
     return pixels < thin_pixels() && thin_part(pixels) <= place;
 }
 
-// The part of the copies `pixels` across which stay: those are about
+// The part of the references `pixels` across which stay: those are about
 // `thin_pixels` across. A bit more than all where it starts, so that the last
 // ones are grown in by then.
 fn thin_part(pixels: f32) -> f32 {
@@ -45,8 +45,8 @@ fn thin_part_of(pixels: f32, from_pixels: f32, least: f32) -> f32 {
     return max((1.0 + THIN_GROWING) * side * side, least);
 }
 
-// The place of copy `index` of those which have no order of their own. Not `pcg(index)`: a
-// material colours copies by that number, and only those of some colours would stay.
+// The place of reference `index` of those which have no order of their own. Not `pcg(index)`: a
+// material colours references by that number, and only those of some colours would stay.
 fn thin_place(index: u32) -> f32 {
     return (f32(pcg(~index) >> 8u) + 0.5) / 16777216.0;
 }

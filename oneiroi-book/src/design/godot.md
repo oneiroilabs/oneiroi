@@ -31,7 +31,7 @@ together is the same as with wgpu. There is no wgpu in the plugin.
   called there.
 
 One shader crashed AMD's Vulkan driver (32.0.32031.5009) while it was compiled, on an
-RX 7800 XT: `curve.to_curve` of copies of circles, in the search for the row an element
+RX 7800 XT: `curve.to_curve` of references to circles, in the search for the row an element
 belongs to. SPIR-V of another version, without names or with other bounds checks,
 crashed as well. The search is written a little differently now and says why. The software
 driver compiled both, so new kernels have to run on a real card too.
@@ -50,10 +50,10 @@ the ones of our renderer. What differs is how their result gets to a draw.
   mesh with 15 grids of cells, from small to large, and a last compute pass
   (`cs_pieces`) sorts the pieces by the grid they need and writes the 15 draws. A
   vertex only says which cell of the piece it is a corner of.
-- **A small copy is one instance** with all of its patches, at
-  [one detail](./drawing.md#one-detail-per-copy) which the culling picks. Five draws are
-  for those, one for each grid of steps, and `cs_pieces` puts the copies behind the pieces:
-  the same 32 bytes, with how many patches the copy has instead of which piece it is. How
+- **A small reference is one instance** with all of its patches, at
+  [one detail](./drawing.md#one-detail-per-reference) which the culling picks. Five draws are
+  for those, one for each grid of steps, and `cs_pieces` puts the references behind the pieces:
+  the same 32 bytes, with how many patches the reference has instead of which piece it is. How
   many cells each instance has is written into the draw, so one mesh of 4096 cells is
   enough for every shape. Shapes with more than that are looked at patch by patch.
   - The mesh is there nine times, one behind the other, with 1 to 16 cells in a row which
@@ -65,15 +65,15 @@ the ones of our renderer. What differs is how their result gets to a draw.
     D3D12 and 0.1 with Vulkan on an RX 7800 XT, and many in a row let the GPU run dry: the
     shadows of the palace got slower by them, though they had fewer waves. So there are three
     meshes, without grids, with one and with all five. One is enough for whatever is flat, as
-    grids are left out which only copies too large on screen to be drawn as a whole would
+    grids are left out which only references too large on screen to be drawn as a whole would
     need. The 15 draws for pieces are still there for every surface, most of them empty.
   - What casts shadows picks its grid by how far away the camera is, as it does for pieces.
   - Steps can be any number here, not only powers of two: the vertices divide by them, as
     a float, and no patch next to them has other steps to fit. The CPU picks the up to
-    five grids (`GridChoice::Spread`) which take the fewest cells for copies spread evenly
+    five grids (`GridChoice::Spread`) which take the fewest cells for references spread evenly
     over the ground, so far ones, which are the most, count the most.
   - Three grids with powers of two, as our own renderer has them, made 2560×1440 of the
-    meadow 52% more triangles than looking at each patch, because a copy which needs 5
+    meadow 52% more triangles than looking at each patch, because a reference which needs 5
     cells got 16. That cost more on the GPU than the compute passes saved while nothing
     moved (`benchmarks/godot.md`). With five grids of any steps it is 21% more, and faster than before also while nothing
     moves. Five grids
@@ -96,9 +96,9 @@ the ones of our renderer. What differs is how their result gets to a draw.
   and nothing is beside the camera. In the meadow, the shadows take 1.7 ms like that, and
   20.7 ms if everything is as fine as its closest part has to be
   (`benchmarks/godot.md`).
-- **Copies which are [places of a block](./drawing.md#places-of-a-block) stay that.** The
+- **References which are [places of a block](./drawing.md#places-of-a-block) stay that.** The
   passes of our renderer find which sections of the block are seen in which place, and which
-  copies stay of those. Then they differ:
+  references stay of those. Then they differ:
   - A material can't bind one more buffer, and one more branch in `cs_pieces` crashed the
     driver of AMD before. So the view writes a place for each section which is seen into a
     table and an image of its own, laid out as those of
@@ -109,20 +109,20 @@ the ones of our renderer. What differs is how their result gets to a draw.
     single one which changes nothing. The multiplication costs less than a second version of
     five passes would to compile.
   - A node with such a value is drawn on its own, as the places in the table are of its
-    copies.
-  - There is a fixed room for what is seen, however many copies there are: 393,216 for the
+    references.
+  - There is a fixed room for what is seen, however many references there are: 393,216 for the
     camera, 196,608 for the shadows, of 88 bytes each, and 65,536 patches of close
     ones. With half as many for the camera, walls of bricks had holes a few houses away. The
     editor has room for a million, but a MultiMesh keeps 32 bytes for each, seen or not, for
     every material of every node.
   - On an RX 7800 XT forests take 5 to 33% less time and a city from inside a third less. From
     above the city takes 4% longer with Vulkan and 11% with D3D12, as more of its bricks are
-    drawn than before and kept [in their wall](./drawing.md#far-copies)
+    drawn than before and kept [in their wall](./drawing.md#far-references)
     (`benchmarks/godot.md`).
-  - Lines have nothing which culls them, so their vertex shader puts both places of a copy
+  - Lines have nothing which culls them, so their vertex shader puts both places of a reference
     together.
 - **A step for all surfaces.** The passes of all surfaces run side by side in four compute
-  lists, and three more for copies on points or places of a block, so the barriers do not get
+  lists, and three more for references on points or places of a block, so the barriers do not get
   more with the surfaces (RDNA Performance
   Guide: batch barriers). While neither the camera nor the surface changes, nothing is
   computed at all.
@@ -138,11 +138,11 @@ not drawn, never drawn wrong.
 
 Limits:
 
-- The smallest copies are no [quads](./drawing.md#quads-for-the-smallest-copies) here, but
+- The smallest references are no [quads](./drawing.md#quads-for-the-smallest-references) here, but
   the coarsest of their grids.
 - Lines scattered over a surface are not drawn, which is said as an error.
 - One camera. Another viewport shows what the first one sees.
-- At most 2^18 pieces of a surface with all its copies, if those are no places of a block. A MultiMesh keeps 32 bytes for
+- At most 2^18 pieces of a surface with all its references, if those are no places of a block. A MultiMesh keeps 32 bytes for
   the transform of each, which are never read. In three
   dimensions it would be 48. That is faster for 500 spheres with Vulkan (0.02 ms), whose driver takes more
   registers for two, and slower for the meadow (0.09 ms).
@@ -212,19 +212,19 @@ other graph uses.
   others, and follow when their file changes. Another thread loads them, and until then
   the material reads white. How an image is repeated and filtered, and whether it has colors
   or numbers, is part of the parameter in the shader.
-- **Scattered copies are made by the view**, as in all hosts
+- **Scattered references are made by the view**, as in all hosts
   (`scatter.wgsl`, which wgpu runs as well): the camera and the shadows each find the points
-  worth drawing and write a row for every copy, which the next passes read like the rows a
+  worth drawing and write a row for every reference, which the next passes read like the rows a
   graph makes. The rows are written into an image too, for the vertex shader. Two more
   lists of passes run before the others, only while something is scattered. Each node is a
   draw of its own, since its points are found for where it is.
-- **There is room for as many copies as there can be points.** The recipe on the CPU says
+- **There is room for as many references as there can be points.** The recipe on the CPU says
   so (`DistributeRecipe::most_points`), up to 2^17 for the camera and 2^16 for the shadows.
   Where more are wanted, the device leaves out points of the finest tiers far away until
   they fit. It takes a few frames to find that, so the passes run for 24 frames after the
   last change, also in the editor, which else would not draw them.
 - **Lines are drawn without any pass.** Curves and circles have no detail to choose, so the
-  vertex shader (`draw_lines`) finds the element, its copy and its group among the values by
+  vertex shader (`draw_lines`) finds the element, its reference and its group among the values by
   the number of the instance, and a plain MultiMesh of 64 steps draws them. They are as thick as a pixel,
   take no light and throw no shadow, as in all hosts. Each value is a draw of its own: a
   line is what a graph shows while it is made, not what fills a scene.
@@ -247,7 +247,7 @@ Limits:
 - Materials are never [baked](./materials.md#baking), each pixel works out all of its material.
 - Godot culls what is drawn as one as a whole. The passes cull every node on its own for the
   camera, but in the shadows of the sun each split gets all of them.
-- Copies of which only the device knows how many patches each shape has are not drawn,
+- References to which only the device knows how many patches each shape has are not drawn,
   which is said as an error. No node makes them.
 - Only numbers, vectors, colors and lists of them can be set for an instance.
 
@@ -343,7 +343,7 @@ So the device finds what is under the mouse too. For each draw group, nodes whic
 one, a pass runs over the pieces which are drawn right now, works out their points with the
 same functions as the vertex shader, and tests the triangles against the point which was
 clicked. What is hit is what is seen: with the same detail, without back faces which are not
-drawn, and with the same copies.
+drawn, and with the same references.
 
 Nothing else which is drawn is read back, and this needs a reason, as we have
 [a rule against that](./gpu-work.md#readbacks):
@@ -381,14 +381,14 @@ Limits:
 | Idea | Why not |
 |---|---|
 | The bounds of a node | A click next to a tree or through a fence would pick it |
-| Testing patches on the CPU | It has neither the points of scattered copies nor the detail which is drawn |
+| Testing patches on the CPU | It has neither the points of scattered references nor the detail which is drawn |
 | A second picture with the node of each pixel | Everything is drawn once more for one pixel, and Godot has no pass of ours to draw it in |
 | Reading the depth of the picture | It says where, but not which, and is not kept with every renderer |
 
 ## The values of a node
 
 The button *Values* opens a table beside the graph: a row for each value of the picked node, with
-the group it is in, and a column for each number of it. Copies have a second table with the shape
+the group it is in, and a column for each number of it. References have a second table with the shape
 which is copied. Without a node it is what the whole graph makes. A graph is seen as the
 instance has it which was picked last, like the handles.
 
@@ -438,7 +438,7 @@ godot --path check -s pick.gd
 sphere as a mesh of Godot. This is how the wrong diffuse light was found. Spheres in several
 colors and with an image are compared as well, and have to be drawn as one. Spheres which are
 scattered have to be where the CPU finds the points, none may be missing, and
-circles have to be on the pixels of lines of Godot. Copies of copies are drawn once as places
+circles have to be on the pixels of lines of Godot. References to references are drawn once as places
 of a block and once with a row each: nothing differs in the pictures of near ones and of lines, and
 parts of the picture are equally bright where small ones are thinned out. Of a billion in places
 of places, those below the camera are the picture of a grid of 4096. It also draws
@@ -470,8 +470,8 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | A compute list for each level | Each one ends with a barrier over everything Godot tracks, and needs an upload of its calls first |
 | A draw for every number of steps, 64 for each side | Every draw of an indirect MultiMesh is a surface of the mesh, which costs Godot time on the CPU also when it is empty. 15 sizes waste few triangles |
 | Handing lines over as pieces, like surfaces | Four passes for each view and an image of the pieces, to choose what is always the same 64 steps |
-| Always room for 2^17 scattered copies | As simple as in our editor, but a surface needs about 200 bytes for each. The five things scattered in the meadow took 285 MB, and there are never more than 3400 flowers in it. With room for the points there can be, all of the meadow takes 222 MB instead of 428 |
-| Asking the device how many copies it made, to make room for those | Reading back, for what the recipe says beforehand |
+| Always room for 2^17 scattered references | As simple as in our editor, but a surface needs about 200 bytes for each. The five things scattered in the meadow took 285 MB, and there are never more than 3400 flowers in it. With room for the points there can be, all of the meadow takes 222 MB instead of 428 |
+| Asking the device how many references it made, to make room for those | Reading back, for what the recipe says beforehand |
 | Writing the points of all pieces into a mesh | Fills memory with what the vertex shader computes from a few words |
 | Shadows as fine as the closest part of a surface needs | One view without perspective around all of it, which needed no other passes. Fine for a sphere, but the palace had 16 times the triangles in shadow maps it has on screen, and the meadow took 23 ms |
 | Shadows as exact as what is seen, half a pixel | It takes 47 % more triangles in the meadow and 0.7 to 0.9 ms (`benchmarks/godot.md`). At a pixel the shadow of a sphere on a flat floor has faint corners (0.44 % of the pixels differ from Godot's sphere, 0.34 % at half a pixel). The fence looks the same, in the palace 0.06 % of the pixels change. `SHADOW_ERROR` in `draw.rs` sets it |
@@ -482,6 +482,6 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | Reading the place of a piece before its shape | The D3D12 driver of AMD then loads the words of the shape in groups of 5 instead of 8, and Depth and the shadow maps of the meadow take 10 % longer. Read last it is 4 %, which are the instructions for the place |
 | A shader without the table for a node which is alone | It would save the meadow these 4 % and 5 % of Detail. But a second node which looks the same would need another shader, compiled while someone places it |
 | Saving every parameter, also one which was not set | A default which changes in the graph would never reach a scene. Godot does this for properties it has no default of, so those which are not set are only shown and not saved |
-| Room for all copies which are kept as places | As others have it. A forest of 20 by 20 trees has 3.2 million copies, and room for each takes about 100 bytes, for the camera and again for the shadows |
+| Room for all references which are kept as places | As others have it. A forest of 20 by 20 trees has 3.2 million references, and room for each takes about 100 bytes, for the camera and again for the shadows |
 | Which section a piece is of, and its place found by the vertex shader | It would read three rows for each corner instead of two, from two images, and `cs_pieces` would need a third way to find a row |
 | Libraries imported by Godot, like images | An import is a copy in a format of Godot, made for what is slow to read. Reading a graph is not, and the editor has to write the same file |

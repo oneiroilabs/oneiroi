@@ -11,9 +11,9 @@ use godot::{
     prelude::*,
 };
 use oneiroi::shaders::{
-    CopyArgs, CullArgs, Grids, LOD_BUCKETS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_RECORD_WORDS,
-    LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_VIEWS_WORDS, LodArgs, LodShader,
-    PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
+    CullArgs, Grids, LOD_BUCKETS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS,
+    LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_VIEWS_WORDS, LodArgs, LodShader, PIECE_TEXELS,
+    PIECE_WIDTH, PIECE_WORK_WORDS, ReferenceArgs, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
 use super::{
@@ -32,7 +32,7 @@ const MOST_SPLIT: u64 = 1 << 16;
 /// nothing reads, and there is no way around that. One in three dimensions has 48.
 pub(super) const MOST_PIECES: u64 = 1 << 18;
 
-/// How many copies of a block are drawn as a whole at most, for the camera and for the
+/// How many references to a block are drawn as a whole at most, for the camera and for the
 /// shadows: a wall of bricks is only closed if enough of them stay. Each takes 88 bytes, as
 /// nothing is kept of its patches.
 const MOST_WHOLE: [u32; 2] = [3 << 17, 3 << 16];
@@ -46,22 +46,22 @@ pub(super) struct Room {
     /// How many patches there are in all, seen or not.
     pub patches: u32,
     pub split: u32,
-    /// How many pieces there are besides, each a copy of a block as a whole. Others take
+    /// How many pieces there are besides, each a reference to a block as a whole. Others take
     /// room of their patches.
     pub whole: u32,
-    /// How many copies there are.
-    pub copies: u32,
+    /// How many references there are.
+    pub references: u32,
     pub groups: u32,
-    /// Whether it makes the copies itself, on points.
+    /// Whether it makes the references itself, on points.
     pub scattered: bool,
-    /// How many grids for whole copies its mesh has, see [`Meshes::grids`].
+    /// How many grids for whole references its mesh has, see [`Meshes::grids`].
     pub grids: u32,
-    /// What it needs besides for copies which are places of a block.
+    /// What it needs besides for references which are places of a block.
     pub block: Option<BlockRoom>,
 }
 
 impl Room {
-    pub fn new(patches: u64, splits: bool, copies: u32, groups: u32) -> Self {
+    pub fn new(patches: u64, splits: bool, references: u32, groups: u32) -> Self {
         let patches = patches.min(MOST_PIECES);
         let most = u64::from(LodShader::MAX_SPLIT * LodShader::MAX_SPLIT) - 1;
         let split = match splits {
@@ -72,7 +72,7 @@ impl Room {
             patches: patches as u32,
             split: split as u32,
             whole: 0,
-            copies,
+            references,
             groups,
             scattered: false,
             grids: 0,
@@ -80,8 +80,8 @@ impl Room {
         }
     }
 
-    /// For copies which are places of a block, however many there are: `slots` patches
-    /// each. Most of the room is for whole copies if there are grids to draw them with, and
+    /// For references which are places of a block, however many there are: `slots` patches
+    /// each. Most of the room is for whole references if there are grids to draw them with, and
     /// only a few have their patches looked at. Returns how many. `which` is 0 for the
     /// camera and 1 for the shadows.
     pub fn of_block(
@@ -104,16 +104,16 @@ impl Room {
             }
         };
         let needs = block.room(most);
-        let looked_at = looked_at.min(needs.copies);
+        let looked_at = looked_at.min(needs.references);
         let patches = u64::from(looked_at) * u64::from(slots);
         let room = Self {
             whole: match grids {
                 0 => 0,
-                _ => needs.copies,
+                _ => needs.references,
             },
             grids,
             block: Some(needs),
-            ..Self::new(patches, splits, needs.copies, groups)
+            ..Self::new(patches, splits, needs.references, groups)
         };
         (room, looked_at)
     }
@@ -128,9 +128,9 @@ impl Room {
             patches: self.patches.next_power_of_two().min(MOST_PIECES as u32),
             whole: match self.whole {
                 0 => 0,
-                _ => block.copies,
+                _ => block.references,
             },
-            copies: block.copies,
+            references: block.references,
             block: Some(block),
             ..self
         }
@@ -143,7 +143,7 @@ impl Room {
             (self.patches, room.patches),
             (self.split, room.split),
             (self.whole, room.whole),
-            (self.copies, room.copies),
+            (self.references, room.references),
             (self.groups, room.groups),
         ];
         let blocks = match (&self.block, &room.block) {
@@ -180,7 +180,7 @@ struct Buffers {
     work: Rid,
     work_dispatch: Rid,
     cull_args: Rid,
-    copy_args: Rid,
+    reference_args: Rid,
     spheres: Rid,
     visible: Rid,
 }
@@ -200,7 +200,7 @@ pub(super) struct Surface {
     bound: Option<Bound>,
     pieces: Rid,
     texture: Gd<Texture2Drd>,
-    /// What copies which are small enough are drawn with as a whole.
+    /// What references which are small enough are drawn with as a whole.
     pub grids: Option<Grids>,
     multimesh: Rid,
     /// Its place in the world.
@@ -215,9 +215,9 @@ pub(super) struct Surface {
 pub(super) struct Finds<'a> {
     pub steps: &'a Steps,
     pub cull: &'a Pass,
-    /// Makes its copies, if it does itself.
+    /// Makes its references, if it does itself.
     pub scatter: Option<&'a scatter::Passes>,
-    /// Culls its copies if they are places of a block.
+    /// Culls its references if they are places of a block.
     pub blocks: Option<&'a blocks::Passes>,
 }
 
@@ -259,12 +259,12 @@ impl Surface {
             work: storage(rd, PIECE_WORK_WORDS),
             work_dispatch: indirect(rd, 3),
             cull_args: rd.uniform_buffer_create(size_of::<CullArgs>() as u32),
-            copy_args: rd.uniform_buffer_create(size_of::<CopyArgs>() as u32),
+            reference_args: rd.uniform_buffer_create(size_of::<ReferenceArgs>() as u32),
             spheres: storage(rd, u64::from(room.groups) * 4),
             // Every two lists have room for all of them, see `visible.wgsl`.
             visible: storage(
                 rd,
-                VISIBLE_HEADER + VISIBLE_HEADER.div_ceil(2) * 2 * u64::from(room.copies),
+                VISIBLE_HEADER + VISIBLE_HEADER.div_ceil(2) * 2 * u64::from(room.references),
             ),
         };
         let rows = 1 + (pieces * PIECE_TEXELS).div_ceil(PIECE_WIDTH);
@@ -298,7 +298,7 @@ impl Surface {
             multimesh,
             instance,
             commands: server.multimesh_get_command_buffer_rd_rid(multimesh),
-            scatter: room.scattered.then(|| Scatter::new(rd, room.copies)),
+            scatter: room.scattered.then(|| Scatter::new(rd, room.references)),
             blocks: (room.block).map(|block| Blocks::new(rd, block, room.groups)),
         }
     }
@@ -321,22 +321,22 @@ impl Surface {
         RenderingServer::singleton().multimesh_set_custom_aabb(self.multimesh, bounds);
     }
 
-    /// Where its copies are and which `grids` they have, once for each change of what is
+    /// Where its references are and which `grids` they have, once for each change of what is
     /// copied.
-    pub fn set_copies(
+    pub fn set_references(
         &mut self,
         rd: &mut Gd<RenderingDevice>,
-        args: CopyArgs,
+        args: ReferenceArgs,
         grids: Option<Grids>,
         spheres: &[[f32; 4]],
     ) {
         self.grids = grids;
-        let args = CopyArgs {
+        let args = ReferenceArgs {
             grids: grids.map_or([0; _], |grids| grids.steps()),
             grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
             ..args
         };
-        write(rd, self.buffers.copy_args, &[args]);
+        write(rd, self.buffers.reference_args, &[args]);
         write(rd, self.buffers.spheres, spheres);
     }
 
@@ -376,7 +376,7 @@ impl Surface {
                 self.scatter.as_ref().map_or(arena, |scatter| scatter.rows),
             ),
             storage(4, table),
-            constant(5, buffers.copy_args),
+            constant(5, buffers.reference_args),
             storage(6, buffers.visible),
             storage(7, buffers.records),
             storage(8, buffers.order),
@@ -459,7 +459,7 @@ impl Surface {
             Step::Cells => Some(BlockStep::Open),
             Step::TilesArgs => Some(BlockStep::Fit),
             Step::Spread => Some(BlockStep::Spread),
-            Step::Cull => Some(BlockStep::Copies),
+            Step::Cull => Some(BlockStep::References),
             Step::CellsArgs
             | Step::SplitArgs
             | Step::Split
@@ -507,7 +507,7 @@ impl Surface {
                 let bound = self.bound.as_ref().expect("bound before");
                 rd.compute_list_bind_compute_pipeline(list, finds.cull.pipeline);
                 rd.compute_list_bind_uniform_set(list, bound.cull, 0);
-                let groups = self.room.copies.div_ceil(64);
+                let groups = self.room.references.div_ceil(64);
                 rd.compute_list_dispatch(
                     list,
                     groups.min(WORKGROUPS_PER_ROW),
@@ -596,7 +596,7 @@ impl Surface {
             buffers.work,
             buffers.work_dispatch,
             buffers.cull_args,
-            buffers.copy_args,
+            buffers.reference_args,
             buffers.spheres,
             buffers.visible,
         ];
@@ -613,7 +613,7 @@ pub(super) enum Step {
     Clusters,
     Sections,
     InnerClusters,
-    /// Makes copies on points, up to `Cull`, which it does as well. Those which are places
+    /// Makes references on points, up to `Cull`, which it does as well. Those which are places
     /// of a block are found beside it.
     Elements,
     CellsArgs,

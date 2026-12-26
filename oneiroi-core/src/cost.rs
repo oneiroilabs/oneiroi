@@ -19,7 +19,7 @@ use crate::node::Inputs;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElementCost {
     /// Writing out an element after a few multiplications, like the row
-    /// of a copy.
+    /// of a reference.
     Write = 5,
     /// Moving an element with many numbers, like a patch.
     Place = 30,

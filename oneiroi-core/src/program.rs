@@ -53,14 +53,14 @@ pub struct SlotDecl {
     pub cardinality: Cardinality,
     /// The offsets of its groups, a `u32` slot, if it is grouped.
     pub groups: Option<SlotId>,
-    /// For copies: the shape they refer to.
+    /// For references: the shape they refer to.
     pub prototype: Option<Prototype>,
-    /// For copies: how many elements all of them have together,
+    /// For references: how many elements all of them have together,
     /// a single `u32`.
     pub total: Option<SlotId>,
 }
 
-/// The shape copies refer to: a value of the type of their prototype
+/// The shape references stand for: a value of the type of their prototype
 /// and its offsets. These are the slots of the value itself, nothing is
 /// repeated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,13 +97,13 @@ pub fn groups_param(param: &str) -> String {
 }
 
 /// The name of the hidden parameter which holds the shape of `param`, a
-/// parameter of copies. Its offsets are in [`groups_param`] of it.
+/// parameter of references. Its offsets are in [`groups_param`] of it.
 pub fn prototype_param(param: &str) -> String {
     format!("{param}#prototype")
 }
 
 /// The name of the hidden parameter which holds the total of `param`, a
-/// parameter of copies.
+/// parameter of references.
 pub fn total_param(param: &str) -> String {
     format!("{param}#total")
 }
@@ -217,7 +217,7 @@ impl Program {
 
     /// The slot of the callee which output `index` of a call to it is: one
     /// of its outputs, behind those the offsets of a grouped one, and then
-    /// the shape and its offsets of one which is copies.
+    /// the shape and its offsets of one which is references.
     pub fn call_output_slot(&self, index: usize) -> SlotId {
         self.call_outputs[index]
     }
@@ -292,7 +292,7 @@ impl Program {
     }
 
     /// The hidden parameters which hold the shape of `param` and its
-    /// offsets, if it is a parameter of copies.
+    /// offsets, if it is a parameter of references.
     pub fn prototype_of_param(&self, param: usize) -> Option<(usize, usize)> {
         let prototype = self.param_slot(param).prototype?;
         Some((
@@ -302,7 +302,7 @@ impl Program {
     }
 
     /// The hidden parameter which holds the total of `param`, if it is a
-    /// parameter of copies.
+    /// parameter of references.
     pub fn total_of_param(&self, param: usize) -> Option<usize> {
         self.param_of(self.param_slot(param).total?)
     }

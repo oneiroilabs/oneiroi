@@ -263,8 +263,8 @@ impl<E: Executor> Engine<E> {
         ))
     }
 
-    /// The key of the [`CopyTotal`](crate::types::CopyTotal) of output `index`, if it is
-    /// copies.
+    /// The key of the [`ReferenceTotal`](crate::types::ReferenceTotal) of output `index`, if it is
+    /// references.
     pub fn total_key_at(&self, instance: &Instance, index: usize) -> Option<ContentKey> {
         let program = self.programs.get(instance.program);
         let total = program.slot(program.outputs.get(index)?.slot).total?;

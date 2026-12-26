@@ -9,8 +9,8 @@ struct Place {
 
 // One of those values. `place_word` reads the table all of this is in.
 struct PlacedValue {
-    // The word the rows of its copies start at, or `NO_ROWS` for a value which
-    // is no copies of anything: it is a single one, where its place is.
+    // The word the rows of its references start at, or `NO_ROWS` for a value which
+    // is no references to anything: it is a single one, where its place is.
     rows: u32,
     count: u32,
     // The number of its first group.

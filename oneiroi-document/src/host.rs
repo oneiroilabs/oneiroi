@@ -26,7 +26,7 @@ pub trait Host {
         registry: &NodeRegistry,
     );
 
-    /// Whether it can draw copies which are kept as places of a block, see
+    /// Whether it can draw references which are kept as places of a block, see
     /// [`NodeRegistry::with_places`].
     fn draws_places(&self) -> bool {
         false

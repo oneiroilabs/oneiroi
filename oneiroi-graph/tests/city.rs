@@ -4,7 +4,7 @@ use glam::Vec3;
 use oneiroi_core::{
     engine::{Engine, Instance},
     node::NodeRegistry,
-    types::{CopyRow, CopyTable, CopyTotal},
+    types::{ReferenceRow, ReferenceTable, ReferenceTotal},
 };
 use oneiroi_graph::examples;
 use oneiroi_nodes::{curve::SweptPatch, surface::Surface};
@@ -26,25 +26,25 @@ fn evaluated(graph: &str, set: &[(&str, u32)]) -> (Engine, Instance) {
     (engine, instance)
 }
 
-/// The rows of every output of `instance` which is copies.
-fn copies<'a>(engine: &'a Engine, instance: &Instance) -> Vec<CopyTable<'a>> {
+/// The rows of every output of `instance` which is references.
+fn references<'a>(engine: &'a Engine, instance: &Instance) -> Vec<ReferenceTable<'a>> {
     let outputs = engine.programs().get(instance.program()).outputs.len();
     (0..outputs)
         .filter_map(|index| {
             let total = engine.total_key_at(instance, index)?;
-            let total = CopyTotal::of_words(engine.store().read::<u32>(total)?);
+            let total = ReferenceTotal::of_words(engine.store().read::<u32>(total)?);
             let rows = engine.output_key_at(instance, index)?;
-            Some(CopyTable::new(engine.store().read(rows)?, total))
+            Some(ReferenceTable::new(engine.store().read(rows)?, total))
         })
         .collect()
 }
 
-/// Of the copies of a graph the bricks are the most by far: the `kinds` of them.
-fn bricks<'a>(engine: &'a Engine, instance: &Instance, kinds: usize) -> Vec<CopyTable<'a>> {
-    let mut copies = copies(engine, instance);
-    copies.sort_by_key(|table| std::cmp::Reverse(table.len()));
-    copies.truncate(kinds);
-    copies
+/// Of the references to a graph the bricks are the most by far: the `kinds` of them.
+fn bricks<'a>(engine: &'a Engine, instance: &Instance, kinds: usize) -> Vec<ReferenceTable<'a>> {
+    let mut references = references(engine, instance);
+    references.sort_by_key(|table| std::cmp::Reverse(table.len()));
+    references.truncate(kinds);
+    references
 }
 
 /// How far a brick reaches from its middle.
@@ -71,7 +71,7 @@ fn bricks_are_laid_around_corners() {
     let (engine, instance) = evaluated("brick house", &[("storeys", 1), ("courses", 4)]);
     let boxes: Vec<(Vec3, Vec3)> = bricks(&engine, &instance, 1)[0]
         .iter()
-        .map(|row: CopyRow| {
+        .map(|row: ReferenceRow| {
             let half = (row.transform.rotation() * reach).abs();
             (row.transform.offset, half)
         })
@@ -126,9 +126,9 @@ fn every_count_of_the_city_can_be_changed() {
 fn a_billion_bricks_are_a_few_rows() {
     let (engine, instance) = evaluated("city", &[("districts", 32)]);
     let city = bricks(&engine, &instance, 2);
-    assert_eq!(city.iter().map(CopyTable::len).sum::<usize>(), 1 << 30);
-    let rows = |table: &CopyTable| table.places.len() + table.rows.len();
-    let all: usize = copies(&engine, &instance).iter().map(rows).sum();
+    assert_eq!(city.iter().map(ReferenceTable::len).sum::<usize>(), 1 << 30);
+    let rows = |table: &ReferenceTable| table.places.len() + table.rows.len();
+    let all: usize = references(&engine, &instance).iter().map(rows).sum();
     assert!(all < 300_000, "{all} rows");
 
     // The last brick is where the last district has its own last one.
@@ -136,8 +136,8 @@ fn a_billion_bricks_are_a_few_rows() {
     let one = bricks(&small, &instance, 2);
     for (city, district) in city.iter().zip(&one) {
         assert_eq!(city.len(), 1024 * district.len());
-        let last = city.copy(city.len() - 1).transform.offset;
-        let expected = district.copy(district.len() - 1).transform.offset;
+        let last = city.reference(city.len() - 1).transform.offset;
+        let expected = district.reference(district.len() - 1).transform.offset;
         // Halfway between 32 districts which are 108 meters apart.
         let moved = Vec3::new(15.5 * 108.0, 0.0, 15.5 * 108.0);
         assert!(last.distance(expected + moved) < 1e-3, "{last}");

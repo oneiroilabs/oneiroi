@@ -64,7 +64,7 @@ pub enum LinkError {
         expected: &'static str,
         found: &'static str,
     },
-    /// The parameter has companions, like the shape copies refer to, which the
+    /// The parameter has companions, like the shape references stand for, which the
     /// output has not.
     MissingCompanions {
         param: String,

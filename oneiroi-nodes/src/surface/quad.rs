@@ -1,4 +1,4 @@
-//! A shape as a single quad, for copies of it which are a few pixels large.
+//! A shape as a single quad, for references to it which are a few pixels large.
 
 use glam::{Mat3, UVec2, Vec2, Vec2Swizzles, Vec3, Vec3Swizzles};
 use oneiroi_core::node::{QUAD_POINTS, QUAD_VIEWS, ShapeQuad};
@@ -6,7 +6,7 @@ use oneiroi_core::node::{QUAD_POINTS, QUAD_VIEWS, ShapeQuad};
 use super::Surface;
 
 /// A shape of more patches has no quad: working it out would hold up whoever edits
-/// it, and there are few copies of such a shape.
+/// it, and there are few references to such a shape.
 const MOST_PATCHES: usize = 64;
 
 /// How many pixels the pictures of the shape have each way.

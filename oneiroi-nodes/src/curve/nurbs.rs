@@ -77,7 +77,7 @@ describe_type! {
 
 /// The normal a pose starts out with: at right angles to `tangent`, and to
 /// the axis the tangent is furthest from.
-fn reference_normal(tangent: Vec3) -> Vec3 {
+fn start_normal(tangent: Vec3) -> Vec3 {
     let abs_t = tangent.abs();
     let axis = if abs_t.x < abs_t.y && abs_t.x < abs_t.z {
         Vec3::X
@@ -104,7 +104,7 @@ impl CurveSegment {
     /// makes it the same way for every edge, see `curve.polyline`.
     pub fn straight(start: Vec3, end: Vec3) -> Self {
         let along = end - start;
-        let normal = reference_normal(along.normalize_or_zero()).to_array();
+        let normal = start_normal(along.normalize_or_zero()).to_array();
         let length = along.length();
         Self {
             coefficients: [
@@ -339,7 +339,7 @@ impl CurveSegment {
 
         let normal = (blended - tangent * blended.dot(tangent))
             .try_normalize()
-            .unwrap_or_else(|| reference_normal(tangent.into()).into());
+            .unwrap_or_else(|| start_normal(tangent.into()).into());
         let binormal = tangent.cross(normal).normalize_or_zero();
 
         let pose = Pose {
@@ -540,7 +540,7 @@ impl Transport {
 
 /// The segments of a curve out of its unjoined ones, in order: how long the curve
 /// is up to the end of each, and the rotation minimizing pose at both of
-/// its ends. The pose starts out from `reference_normal`,
+/// its ends. The pose starts out from `start_normal`,
 /// turns with the tangent where segments meet at a corner, and is carried
 /// across each segment by its transport.
 pub fn join(segments: &[UnjoinedSegment]) -> Vec<CurveSegment> {
@@ -548,7 +548,7 @@ pub fn join(segments: &[UnjoinedSegment]) -> Vec<CurveSegment> {
         return Vec::new();
     };
     let mut tangent = Vec3::from_array(first.start_tangent);
-    let mut normal = reference_normal(tangent);
+    let mut normal = start_normal(tangent);
     let mut total = 0.0;
     segments
         .iter()
@@ -598,7 +598,7 @@ pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CurveSegment> {
         })
         .find(|direction| *direction != Vec3::ZERO)
         .unwrap_or(Vec3::ZERO);
-    let mut normal = reference_normal(tangent);
+    let mut normal = start_normal(tangent);
     let mut total = 0.0;
     (0..count)
         .map(|index| {
@@ -625,7 +625,7 @@ fn turn(from: Vec3, to: Vec3, normal: Vec3) -> Vec3 {
     let turned = Quat::from_rotation_arc(from, to) * normal;
     (turned - to * turned.dot(to))
         .try_normalize()
-        .unwrap_or_else(|| reference_normal(to))
+        .unwrap_or_else(|| start_normal(to))
 }
 
 /// The knot spans of a curve of `points` with these knots which are no
@@ -847,7 +847,7 @@ mod tests {
         )
     }
 
-    fn reference(points: &[Vec4], knots: &[f32], x: f32) -> Vec3 {
+    fn expected_point(points: &[Vec4], knots: &[f32], x: f32) -> Vec3 {
         let hom: Vec4 = points
             .iter()
             .enumerate()
@@ -991,7 +991,7 @@ mod tests {
             for step in 0..10 {
                 let u = step as f32 / 10.0;
                 let x = knots[3 + index] + u * (knots[4 + index] - knots[3 + index]);
-                let expected = reference(&points(), &knots, x);
+                let expected = expected_point(&points(), &knots, x);
                 let found = segment.evaluate(u).0;
                 assert!(
                     found.distance(expected) < 1e-4,

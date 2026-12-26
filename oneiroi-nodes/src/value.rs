@@ -1076,7 +1076,7 @@ mod tests {
     }
 
     /// Where a formula has no answer the result is still a number, so one
-    /// `0` in a list does not take a copy away. Patterns made by Modulo and
+    /// `0` in a list does not take a reference away. Patterns made by Modulo and
     /// Snap go on below `0` without a mirror there.
     #[test]
     fn math_has_an_answer_for_zero_and_below() {

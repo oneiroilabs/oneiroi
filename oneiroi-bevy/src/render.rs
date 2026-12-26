@@ -37,8 +37,8 @@ use oneiroi::{
 use crate::{
     Oneiroi, OneiroiInstance,
     bakes::Bakes,
-    copies::{self, Copies, DrawGroup, images_of},
     light::BevyLight,
+    references::{self, DrawGroup, References, images_of},
     shown::{Drawn, DrawnMaterial, DrawnView},
     sight::{Complete, Sight},
     textures::{GpuTextures, ImageOf, StageTextures},
@@ -60,7 +60,7 @@ pub fn build(app: &mut App) {
     app.init_resource::<Extracted>()
         .init_resource::<Stages>()
         .init_resource::<Budget>()
-        .add_systems(ExtractSchedule, (extract, find_copies).chain())
+        .add_systems(ExtractSchedule, (extract, find_references).chain())
         .add_systems(
             Render,
             (upload, hold_budget, prepare)
@@ -120,7 +120,7 @@ fn end_frame(mut budget: ResMut<Budget>, extracted: Res<Extracted>, mut context:
 #[derive(Resource, Default)]
 pub struct Extracted {
     pub instances: Vec<Placement>,
-    copies: Copies,
+    references: References,
     /// See [`Oneiroi::coarseness`].
     coarseness: f32,
     /// See [`Oneiroi::frame_budget`].
@@ -187,9 +187,9 @@ pub fn extract(
     }
 }
 
-pub fn find_copies(mut extracted: ResMut<Extracted>, bakes: Res<Bakes>) {
+pub fn find_references(mut extracted: ResMut<Extracted>, bakes: Res<Bakes>) {
     let extracted = &mut *extracted;
-    extracted.copies.find(&extracted.instances, &bakes);
+    extracted.references.find(&extracted.instances, &bakes);
 }
 
 /// What draws into each camera, by its entity in the main world.
@@ -279,7 +279,7 @@ impl Stage {
 }
 
 /// The ways `drawables` are drawn whose shaders are worth having before anything
-/// needs them: copies in the places entities are at, see [`Copies`]. Only those a
+/// needs them: references in the places entities are at, see [`References`]. Only those a
 /// view makes on points are drawn without one, once there are any.
 pub fn shaders_for(drawables: &[Drawable]) -> Vec<Drawable> {
     let placed = |drawable: &Drawable| match drawable.ty.prototype {
@@ -297,7 +297,7 @@ fn can_draw_into(format: TextureFormat) -> bool {
 
 /// Hands over where the entities which are drawn together are.
 fn upload(mut extracted: ResMut<Extracted>, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
-    extracted.copies.upload(&device, &queue);
+    extracted.references.upload(&device, &queue);
 }
 
 pub fn prepare(
@@ -432,7 +432,7 @@ pub fn sight_of(view: &DrawView, size: UVec2) -> Sight {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewKind {
     Camera,
-    /// A shadow map, which has only surfaces. The generator of copies on points
+    /// A shadow map, which has only surfaces. The generator of references on points
     /// makes them for one camera and leaves out what is small to it, so those
     /// throw no shadow yet.
     Shadow,
@@ -484,10 +484,10 @@ impl Extracted {
     /// How many views it takes to draw what is `seen`, as long as no shader for
     /// drawing it together is missing.
     pub fn views(&self, seen: &impl Fn(&Placement) -> bool) -> u32 {
-        let alone = self.copies.alone.iter().map(|&at| &self.instances[at]);
+        let alone = self.references.alone.iter().map(|&at| &self.instances[at]);
         let alone = alone.filter(|instance| seen(instance));
-        let groups = self.copies.draw_groups.iter();
-        let groups = groups.filter(|group| seen(&self.instances[self.copies.of(group)[0]]));
+        let groups = self.references.draw_groups.iter();
+        let groups = groups.filter(|group| seen(&self.instances[self.references.of(group)[0]]));
         let views = alone
             .map(|instance| instance.drawn.views.len())
             .sum::<usize>()
@@ -507,7 +507,7 @@ impl Extracted {
     fn views_drawn(&self, group: &DrawGroup, kind: ViewKind) -> usize {
         let members = group.members.iter();
         let members = members.filter(|member| kind.draws(&member.values.drawable));
-        let plain = self.copies.of(group).iter();
+        let plain = self.references.of(group).iter();
         let plain = plain.flat_map(|&at| self.instances[at].drawn.plain_views());
         let one_by_one = match group.together {
             true => 0,
@@ -518,9 +518,9 @@ impl Extracted {
         members.count() + one_by_one
     }
 
-    /// How many views it takes to draw what is no copies one by one.
+    /// How many views it takes to draw what is no references one by one.
     fn plain_views(&self, group: &DrawGroup) -> usize {
-        let drawn = self.copies.of(group).iter();
+        let drawn = self.references.of(group).iter();
         let views = drawn.map(|&at| self.instances[at].drawn.plain_views().count());
         views.sum()
     }
@@ -537,7 +537,7 @@ impl Extracted {
         from: Seen<'_>,
         image: &mut impl StageImage,
     ) {
-        for &at in &self.copies.alone {
+        for &at in &self.references.alone {
             let instance = &self.instances[at];
             if !seen(instance) {
                 continue;
@@ -555,8 +555,8 @@ impl Extracted {
                 complete.add(instance);
             }
         }
-        for group in &self.copies.draw_groups {
-            let same = self.copies.of(group);
+        for group in &self.references.draw_groups {
+            let same = self.references.of(group);
             let instance = &self.instances[same[0]];
             if !seen(instance) {
                 continue;
@@ -572,12 +572,12 @@ impl Extracted {
                 continue;
             }
             let start = *index;
-            let (copies, plain): (Vec<_>, Vec<_>) = group
+            let (references, plain): (Vec<_>, Vec<_>) = group
                 .members
                 .iter()
-                .partition(|member| member.values.is_copies());
-            for member in copies {
-                self.prepare_copies(stage, index, on, (group, member), from, image);
+                .partition(|member| member.values.is_references());
+            for member in references {
+                self.prepare_references(stage, index, on, (group, member), from, image);
             }
             let first = *index;
             let ids = plain
@@ -586,7 +586,7 @@ impl Extracted {
             let ids: Vec<Vec<ImageId>> = ids.collect();
             let plain = plain.into_iter().zip(&ids).filter_map(|(member, ids)| {
                 let source =
-                    self.copies
+                    self.references
                         .source(group, member, 0..same.len(), &member.own_values, ids)?;
                 Some(Member::whole(
                     &member.values.drawable,
@@ -625,31 +625,31 @@ impl Extracted {
     fn images_of(
         &self,
         stage: &mut DrawStage,
-        (group, member): (&DrawGroup, &copies::Member),
+        (group, member): (&DrawGroup, &references::Member),
         from: Seen<'_>,
         image: &mut impl StageImage,
     ) -> Vec<ImageId> {
-        let drawn = &self.instances[self.copies.of(group)[0]].drawn;
+        let drawn = &self.instances[self.references.of(group)[0]].drawn;
         match from.reads_images(drawn.material(member.material)) {
             true => member.images.iter().map(|&of| image(stage, of)).collect(),
             false => Vec::new(),
         }
     }
 
-    /// Prepares the view of `member` of `group`, which is copies, at `index`. As long
+    /// Prepares the view of `member` of `group`, which is references, at `index`. As long
     /// as the shader for the materials of all its values is missing, each value has
     /// a view if the shader for a single material is there: another tree does not
     /// take the material of those which were there before.
-    fn prepare_copies(
+    fn prepare_references(
         &self,
         stage: &mut DrawStage,
         index: &mut usize,
         on: (&RenderDevice, &RenderQueue),
-        (group, member): (&DrawGroup, &copies::Member),
+        (group, member): (&DrawGroup, &references::Member),
         from: Seen<'_>,
         image: &mut impl StageImage,
     ) {
-        let same = self.copies.of(group);
+        let same = self.references.of(group);
         let ids = self.images_of(stage, (group, member), from, image);
         type Own<'a> = (&'a [u32], &'a [ImageId]);
         let mut prepare =
@@ -657,7 +657,7 @@ impl Extracted {
                 let instance = &self.instances[same[run.start]];
                 let likeness = instance.drawn.likeness.as_ref();
                 let material = likeness.and_then(|likeness| likeness.members[member.at].material);
-                let source = self.copies.source(group, member, run, own.0, own.1);
+                let source = self.references.source(group, member, run, own.0, own.1);
                 let drawable = &member.values.drawable;
                 let members = source.map(|source| Member::whole(drawable, source, material));
                 let members = members.into_iter();

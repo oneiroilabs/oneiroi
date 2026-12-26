@@ -346,7 +346,7 @@ fn every_part_of_an_id_changes_its_hash() {
 
 /// Distribute Points and then Instance on Points make no point at all: every
 /// element of the shape carries its recipe, and the shape put on the points is
-/// passed by reference, as for copies. Only a view can make the copies, so a
+/// passed by reference, as for references. Only a view can make the references, so a
 /// node which wants them as values is refused.
 #[test]
 fn instances_on_spread_points_are_a_recipe_per_part() {
@@ -389,7 +389,7 @@ fn instances_on_spread_points_are_a_recipe_per_part() {
     assert_eq!(b.slot(placed).ty, ty);
     assert_eq!(ty.prototype, Some(&Sphere::INFO));
     assert_eq!(b.slot(placed).prototype.unwrap().elements, sphere);
-    // Moving them would need the copies, which only a view makes so far.
+    // Moving them would need the references, which only a view makes so far.
     assert!(with_defaults(&mut b, &registry, &TRANSFORM, &[placed]).is_err());
     b.output("placed", placed);
 

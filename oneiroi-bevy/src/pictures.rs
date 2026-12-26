@@ -79,7 +79,7 @@ impl Studio {
         Self::drawing(NodeRegistry::with_places(), msaa, pipelined)
     }
 
-    /// [`Studio::rendering`] with nodes which keep copies as `registry` says.
+    /// [`Studio::rendering`] with nodes which keep references as `registry` says.
     fn drawing(mut registry: NodeRegistry, msaa: Msaa, pipelined: bool) -> Self {
         let mut app = App::new();
         let mut plugins = DefaultPlugins
@@ -696,21 +696,21 @@ fn surfaces_and_meshes_hide_each_other() {
     assert!(is_lit(&sphere) && !is_red(sphere), "the sphere is hidden");
 }
 
-/// To draw copies the CPU has to know how large their shape is, which the GPU
+/// To draw references the CPU has to know how large their shape is, which the GPU
 /// computed. It comes back some frames later, and what was drawn before stays
 /// until then, also when the shape changes in every frame.
 #[test]
-fn copies_of_what_changes_in_every_frame_are_always_there() {
+fn references_to_what_changes_in_every_frame_are_always_there() {
     let _one = one_at_a_time();
     for pipelined in [false, true] {
-        follow_copies(Studio::rendering(Msaa::Off, pipelined));
+        follow_references(Studio::rendering(Msaa::Off, pipelined));
     }
 }
 
-fn follow_copies(mut studio: Studio) {
+fn follow_references(mut studio: Studio) {
     let program = {
         let mut oneiroi = studio.oneiroi();
-        let mut b = ProgramBuilder::new("copies");
+        let mut b = ProgramBuilder::new("references");
         let radius = b.param_one_of::<f32>("radius", 0.4);
         let scale = b.constant(&[math::Vec3::ONE]);
         let sphere = b.node(&SPHERE, &[radius, scale]).unwrap()[0];
@@ -722,8 +722,8 @@ fn follow_copies(mut studio: Studio) {
         });
         let points = b.constant(&points);
         let registry = oneiroi.registry();
-        let copies = with_defaults(&mut b, registry, &INSTANCE, &[points, sphere]).unwrap()[0];
-        b.output("copies", copies);
+        let references = with_defaults(&mut b, registry, &INSTANCE, &[points, sphere]).unwrap()[0];
+        b.output("references", references);
         oneiroi.add_program(b.finish())
     };
     let entity = studio.spawn(program, Transform::default());
@@ -1116,7 +1116,7 @@ fn entities_which_look_alike_are_drawn_at_once() {
     let alone = studio.picture();
     assert!(are(&studio, 8, 6), "{:?}", views(&studio));
 
-    // They stay as they are until the shader for copies is there. It may come
+    // They stay as they are until the shader for references is there. It may come
     // between two maps of the same frame.
     for &entity in &entities {
         let mut entity = studio.app.world_mut().entity_mut(entity);
@@ -1278,7 +1278,7 @@ fn colored(graph: &mut Graph, radius: f32, color: [f32; 3]) -> NodeId {
     set
 }
 
-/// Entities which are stretched, mirrored or show copies, like the leaves of a
+/// Entities which are stretched, mirrored or show references, like the leaves of a
 /// tree, are drawn at once, and look like everything they show on its own.
 #[test]
 fn trees_are_drawn_at_once() {
@@ -1401,10 +1401,10 @@ fn trees_are_drawn_at_once() {
     assert!(lost < 20, "{lost} pixels are lost");
 }
 
-/// Copies which are kept as places of a block look like those with a row each, on
+/// References which are kept as places of a block look like those with a row each, on
 /// entities which are turned, stretched and mirrored, and in their shadows.
 #[test]
-fn places_of_a_block_are_drawn_like_their_copies() {
+fn places_of_a_block_are_drawn_like_their_references() {
     let _one = one_at_a_time();
     let mut graph = Graph::new("grid");
     // Rows of balls above each other: far more than are in the picture, each too large
@@ -1429,12 +1429,16 @@ fn places_of_a_block_are_drawn_like_their_copies() {
     let mut shape = (set, "shape");
     for half in [Vec3::new(75.0, 0.0, 8.0), Vec3::new(3.0, 75.0, 0.0)] {
         let points = line(&mut graph, half);
-        let copies = graph.add(INSTANCE.id);
-        graph.connect(points, "points", copies, "points").unwrap();
-        graph.connect(shape.0, shape.1, copies, "shape").unwrap();
+        let references = graph.add(INSTANCE.id);
+        graph
+            .connect(points, "points", references, "points")
+            .unwrap();
+        graph
+            .connect(shape.0, shape.1, references, "shape")
+            .unwrap();
         let align = instance::Align::Position as u32;
-        graph.set(copies, "align", align).unwrap();
-        shape = (copies, "instances");
+        graph.set(references, "align", align).unwrap();
+        shape = (references, "instances");
     }
     graph.add_output("balls", shape.0, shape.1).unwrap();
     let trunk = colored(&mut graph, 0.5, [0.1, 0.2, 0.9]);
@@ -1527,10 +1531,10 @@ fn places_of_a_block_are_drawn_like_their_copies() {
     }
 }
 
-/// Copies on the points of a shape, which every view makes for itself, are drawn
+/// References on the points of a shape, which every view makes for itself, are drawn
 /// once their shaders are there, which nothing compiles before.
 #[test]
-fn copies_on_distributed_points_are_drawn() {
+fn references_on_distributed_points_are_drawn() {
     let _one = one_at_a_time();
     let mut studio = Studio::new(Msaa::Off);
     oneiroi::nodes::distribute::register(&mut studio.oneiroi().registry);

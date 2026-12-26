@@ -9,7 +9,7 @@
 //! tree. Asking for more points goes deeper into the tree, so the points
 //! there were stay exactly where they were, and more join them.
 //!
-//! This is the reference: what the GPU computes has to match it.
+//! This is the baseline: what the GPU computes has to match it.
 
 use std::ops::Range;
 

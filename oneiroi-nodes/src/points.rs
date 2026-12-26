@@ -1,4 +1,4 @@
-//! Points on simple shapes, to put copies on with Instance on Points: along
+//! Points on simple shapes, to put references on with Instance on Points: along
 //! a line, in a grid and around a circle.
 //!
 //! They are the points people place things by, so they can be made without a
@@ -26,7 +26,7 @@ node! {
     /// Points along a straight line, from one end to the other, as far apart
     /// from each other: for posts, steps or anything in a row.
     ///
-    /// They head along the line. Upright copies put on them face where it
+    /// They head along the line. Upright references put on them face where it
     /// goes.
     pub static LINE = "points.line" {
         label: "Points on Line",
@@ -149,7 +149,7 @@ node! {
     /// Points around a circle on the ground, as far apart from each other: for
     /// chairs around a table, spokes or the petals of a flower.
     ///
-    /// They head away from the middle, so the `x` of upright copies put on
+    /// They head away from the middle, so the `x` of upright references put on
     /// them points outward.
     pub static CIRCLE = "points.circle" {
         label: "Points on Circle",
@@ -310,7 +310,7 @@ mod tests {
         poses.to_vec()
     }
 
-    /// Copies are turned by the three axes of a pose, which only works
+    /// References are turned by the three axes of a pose, which only works
     /// where they are at right angles and turn the same way round as x, y
     /// and z.
     fn assert_turns(pose: &Pose) {

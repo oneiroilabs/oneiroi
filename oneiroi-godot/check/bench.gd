@@ -4,7 +4,7 @@ extends SceneTree
 #   Godot --path check --gpu-profile --disable-vsync --script bench.gd -- <scene> <who> <count> <shadows|sun> <still|moving|nodes> [picture.png] [budget=<ms>]
 # scene: sphere, colored (each in a color of its own), fence, palace or meadow. Or
 # forest<trees a side>-<view> and city<districts a side>-<view>, looked at from as far as in
-# `copies_bench` of oneiroi-bevy: overview, across, close or inside. who: ours (an OneiroiInstance each), meshes
+# `references_bench` of oneiroi-bevy: overview, across, close or inside. who: ours (an OneiroiInstance each), meshes
 # (a MeshInstance3D each, spheres only) or none (what Godot needs without them). moving:
 # the camera does a little, so the detail is found anew in every frame. nodes: all of
 # them do. budget: what a frame may take, see Design > Godot in the book.

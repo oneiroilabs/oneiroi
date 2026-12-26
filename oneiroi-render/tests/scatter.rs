@@ -1,4 +1,4 @@
-//! Copies of a shape on points spread over a surface are made by every
+//! References to a shape on points spread over a surface are made by every
 //! view for itself, where they are drawn: the points the CPU spreads, as
 //! many as can be seen and its room allows, and none out of view.
 //!
@@ -13,7 +13,7 @@ use oneiroi_core::{
     material::{Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry},
     store::Location,
-    types::{CopyRow, DataType},
+    types::{DataType, ReferenceRow},
 };
 use oneiroi_nodes::{
     distribute::{
@@ -26,7 +26,7 @@ use oneiroi_nodes::{
 use oneiroi_render::{Renderer, light::our_light, orbit::OrbitCamera};
 use oneiroi_shaders::{LodColors, SCATTER_TILES, SCATTER_WANTED};
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, DrawSource, DrawStage, DrawView, Scattered, ViewMaterial,
+    AutoDetail, DrawSource, DrawStage, DrawView, Prototype, Scattered, ViewMaterial,
 };
 use wgpu::util::DeviceExt;
 
@@ -143,7 +143,7 @@ fn scene_varied(
         })
         .collect();
 
-    // A sphere around the origin, so that every copy is around its point,
+    // A sphere around the origin, so that every reference is around its point,
     // and a second group of a smaller one, so that every point has two rows.
     let spheres = vec![Sphere::new(Vec3::splat(1.0)), Sphere::new(Vec3::splat(0.5))];
     let offsets = vec![0, 1, 2];
@@ -207,7 +207,7 @@ fn scene_varied(
 
 /// What a view made: the rows, and how many points wanted to be made.
 struct Made {
-    rows: Vec<CopyRow>,
+    rows: Vec<ReferenceRow>,
     wanted: u32,
     /// How many pixels were drawn.
     drawn: usize,
@@ -228,14 +228,14 @@ impl Scene {
     }
 
     /// Looking down on the planes at an angle: from their side, the
-    /// copies would lie in one line.
+    /// references would lie in one line.
     fn camera(&self) -> OrbitCamera {
         let mut camera = OrbitCamera::new(self.center, self.radius * 3.0);
         camera.yaw_pitch_delta(0.3, -0.9);
         camera
     }
 
-    /// Draws the copies from `camera` with `room` rows and `fade`, and
+    /// Draws the references from `camera` with `room` rows and `fade`, and
     /// what the view made of them.
     fn draw(&self, renderer: &mut Renderer, camera: &OrbitCamera, room: u32, fade: f32) -> Made {
         let view = DrawView {
@@ -268,7 +268,7 @@ impl Scene {
                     len: self.elements_len,
                 },
             ),
-            shape: CopiedShape {
+            shape: Prototype {
                 elements: (
                     &self.shape,
                     Location {
@@ -320,14 +320,16 @@ impl Scene {
         let [rows, visible, work] = renderer
             .stage
             .scattered_buffers(0)
-            .expect("the view made copies");
+            .expect("the view made references");
         let visible = self.read(&visible, 4);
         let work = self.read(&work, (SCATTER_WANTED + 1) * 4);
         let count = visible[0] as u64;
         let rows = match count {
             0 => Vec::new(),
-            _ => bytemuck::cast_slice(&self.read(&rows, count * CopyRow::INFO.words as u64 * 4))
-                .to_vec(),
+            _ => {
+                bytemuck::cast_slice(&self.read(&rows, count * ReferenceRow::INFO.words as u64 * 4))
+                    .to_vec()
+            }
         };
         Made {
             rows,
@@ -433,7 +435,7 @@ impl Scene {
     }
 
     /// Every point the CPU spreads.
-    fn reference(&self) -> Vec<Vec3> {
+    fn baseline(&self) -> Vec<Vec3> {
         distribute(&self.planes, &self.groups, &self.settings)
             .iter()
             .map(|point| point.pose.position)
@@ -473,7 +475,7 @@ fn missing(found: &[Vec3], among: &[Vec3], tolerance: f32) -> usize {
 }
 
 /// Where every point can be seen and nothing fades, a view makes every
-/// point the CPU spreads, with the scale and turn of its copy.
+/// point the CPU spreads, with the scale and turn of its reference.
 #[test]
 fn a_view_makes_the_points_the_cpu_spreads() {
     let Some(scene) = scene() else {
@@ -481,28 +483,28 @@ fn a_view_makes_the_points_the_cpu_spreads() {
     };
     let mut renderer = without_mesh_shaders(&scene.device);
     let made = scene.draw(&mut renderer, &scene.camera(), 1 << 16, 1e-4);
-    let reference = scene.reference();
+    let baseline = scene.baseline();
     let points = points(&scene, &made);
-    assert!(reference.len() > 500, "{} points", reference.len());
+    assert!(baseline.len() > 500, "{} points", baseline.len());
 
     let tolerance = scene.radius * 1e-4;
     let (extra, lost) = (
-        missing(&points, &reference, tolerance),
-        missing(&reference, &points, tolerance),
+        missing(&points, &baseline, tolerance),
+        missing(&baseline, &points, tolerance),
     );
     // Whether a candidate is kept compares numbers the GPU computes a
     // little differently, so a few on the edge may differ.
     assert!(
-        (extra + lost) * 200 <= reference.len(),
+        (extra + lost) * 200 <= baseline.len(),
         "{extra} made but not spread, {lost} spread but not made, of {}",
-        reference.len()
+        baseline.len()
     );
     assert_eq!(made.wanted as usize, points.len(), "all there was room for");
-    // The copies are a few pixels across, as coarse as spheres get: with a
+    // The references are a few pixels across, as coarse as spheres get: with a
     // single step from pole to pole they would cover nothing.
     assert!(
         made.drawn > 100,
-        "the copies are drawn: {} pixels",
+        "the references are drawn: {} pixels",
         made.drawn
     );
     for row in &made.rows {
@@ -511,11 +513,11 @@ fn a_view_makes_the_points_the_cpu_spreads() {
     }
 }
 
-/// The copy on a point has a size and a turn of its own, the ones the hash
+/// The reference on a point has a size and a turn of its own, the ones the hash
 /// of the point says, on the GPU as on the CPU. Put onto the poses of the
 /// ground, its `x` still goes up from there.
 #[test]
-fn copies_vary_by_the_hash_of_their_point() {
+fn references_vary_by_the_hash_of_their_point() {
     let varied = Variation {
         scale: 0.5,
         turn: 180.0,
@@ -528,9 +530,9 @@ fn copies_vary_by_the_hash_of_their_point() {
     };
     let mut renderer = without_mesh_shaders(&scene.device);
     let made = scene.draw(&mut renderer, &scene.camera(), 1 << 16, 1e-4);
-    let reference = distribute(&scene.planes, &scene.groups, &scene.settings);
+    let baseline = distribute(&scene.planes, &scene.groups, &scene.settings);
     let mut sizes = Vec::new();
-    for point in &reference {
+    for point in &baseline {
         let straight = aligned(&point.pose, SCALE, align);
         let hash = pcg(point.id.hash(scene.settings.seed) ^ varied.seed);
         let expected = varied.of(straight, align, hash);
@@ -546,7 +548,7 @@ fn copies_vary_by_the_hash_of_their_point() {
         assert!((turned * Vec3::X).distance(normal) < 1e-3, "{normal}");
         sizes.push(row.transform.scale / SCALE);
     }
-    assert!(sizes.len() * 10 > reference.len() * 9, "{}", sizes.len());
+    assert!(sizes.len() * 10 > baseline.len() * 9, "{}", sizes.len());
     assert!(sizes.iter().all(|size| (0.5..=1.0).contains(size)));
     let below = sizes.iter().filter(|size| **size < 0.75).count();
     let share = below as f32 / sizes.len() as f32;
@@ -566,9 +568,9 @@ fn a_view_keeps_to_its_budget() {
         return;
     };
     let mut renderer = without_mesh_shaders(&scene.device);
-    let reference = scene.reference();
+    let baseline = scene.baseline();
     let groups = scene.groups();
-    let room = (reference.len() as u32 / 8) * groups;
+    let room = (baseline.len() as u32 / 8) * groups;
     let camera = scene.camera();
     let mut last = Vec::new();
     let mut settled = None;
@@ -589,16 +591,12 @@ fn a_view_keeps_to_its_budget() {
     eprintln!(
         "settled after {frame} frames with {} of {} points",
         kept.len(),
-        reference.len()
+        baseline.len()
     );
-    assert!(
-        kept.len() * 32 >= reference.len() / 8,
-        "{} kept",
-        kept.len()
-    );
+    assert!(kept.len() * 32 >= baseline.len() / 8, "{} kept", kept.len());
     let tolerance = scene.radius * 1e-4;
     assert!(
-        missing(&kept, &reference, tolerance) * 200 <= kept.len().max(200),
+        missing(&kept, &baseline, tolerance) * 200 <= kept.len().max(200),
         "kept points the CPU does not spread"
     );
 }
@@ -621,7 +619,7 @@ fn nothing_is_made_out_of_view() {
 
 /// Further away, the finest tiers fade out: fewer points are made, and
 /// they are the ones made from closer, so nothing jumps around while the
-/// camera moves away. The copies of the last tier grow in rather than
+/// camera moves away. The references to the last tier grow in rather than
 /// pop.
 #[test]
 fn further_away_fewer_of_the_same_points_are_made() {
@@ -649,7 +647,7 @@ fn further_away_fewer_of_the_same_points_are_made() {
         assert!(!now.is_empty(), "{distance}");
         closer = Some(now);
     }
-    assert!(grown_in > 0, "no copy was growing in");
+    assert!(grown_in > 0, "no reference was growing in");
 }
 
 /// A cell of a large ground with many points is cut into parts, each seen
@@ -668,10 +666,10 @@ fn the_parts_of_a_large_cell_are_seen_on_their_own() {
     camera.yaw_pitch_delta(0.3, -0.4);
     let made = scene.draw(&mut renderer, &camera, 1 << 16, 2.0);
     let points = points(&scene, &made);
-    let reference = scene.reference();
+    let baseline = scene.baseline();
     assert!(points.len() > 100, "{} points", points.len());
     assert_eq!(
-        missing(&points, &reference, scene.radius * 1e-4),
+        missing(&points, &baseline, scene.radius * 1e-4),
         0,
         "every point made is one the CPU spreads"
     );
@@ -703,10 +701,10 @@ const NUMBER_WGSL: &str = "fn material(input: MaterialInput) -> MaterialSurface 
 ";
 
 /// The number of an instance belongs to its point. Which other points a
-/// view sees changes the order in which the copies are made, and none of
+/// view sees changes the order in which the references are made, and none of
 /// their colours, or a meadow would flicker while the camera moves.
 #[test]
-fn a_copy_keeps_its_number_while_the_view_moves() {
+fn a_reference_keeps_its_number_while_the_view_moves() {
     let (planes, offsets) = Plane::examples().remove(0);
     let Some(scene) = scene_of(planes, offsets, 80.0) else {
         return;
@@ -726,7 +724,7 @@ fn a_copy_keeps_its_number_while_the_view_moves() {
             images: &[],
         }),
     );
-    // Near enough for copies of some pixels, the second to the side of the
+    // Near enough for references to some pixels, the second to the side of the
     // first: many points are in both, and many in one only.
     let [first, second] = [0.0, 0.3].map(|aside| {
         let target = scene.center + Vec3::X * scene.radius * aside;
@@ -735,8 +733,8 @@ fn a_copy_keeps_its_number_while_the_view_moves() {
         camera
     });
 
-    // The colour of each copy where its larger sphere is and the smaller
-    // one is not, by where its point is. Copies near each other cover each
+    // The colour of each reference where its larger sphere is and the smaller
+    // one is not, by where its point is. References near each other cover each
     // other, so only those on their own in the picture count.
     let mut colors = |camera: &OrbitCamera| -> Vec<(Vec3, [u8; 4])> {
         scene.draw(&mut renderer, camera, 1 << 16, 1e-4);
@@ -783,7 +781,7 @@ fn a_copy_keeps_its_number_while_the_view_moves() {
     assert_eq!(
         seen.len(),
         first.len(),
-        "every copy has a number of its own"
+        "every reference has a number of its own"
     );
     let both: Vec<_> = second
         .iter()
@@ -792,10 +790,10 @@ fn a_copy_keeps_its_number_while_the_view_moves() {
             Some((before, color))
         })
         .collect();
-    assert!(both.len() > 5, "{} copies in both views", both.len());
+    assert!(both.len() > 5, "{} references in both views", both.len());
     let changed = both
         .iter()
         .filter(|(before, after)| before != after)
         .count();
-    assert_eq!(changed, 0, "of {} copies in both views", both.len());
+    assert_eq!(changed, 0, "of {} references in both views", both.len());
 }

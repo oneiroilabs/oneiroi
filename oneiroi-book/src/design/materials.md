@@ -39,7 +39,7 @@ same for the whole draw. The way there:
 
 | Material values are | Frame of 2000 materials |
 |---|---|
-| copied for every view in every frame | 65.6 ms: 30,000 tiny copies with a barrier each |
+| copied for every view in every frame | 65.6 ms: 30,000 tiny references with a barrier each |
 | copied when they change | 26.5 ms, but still 50 ms while they all move |
 | read in place | 16 ms while they all move. 1964 different shaders took 0.75 ms longer on the GPU, since AMD reads a value slowly if it could differ per pixel |
 | read in place, a draw per material | The same, and 0.67 of those 0.75 ms are gone |
@@ -56,7 +56,7 @@ their own.
 All slices are drawn as one view, with an indirect draw for each material: 2000
 joined tubes with one shader took 1.7 ms per frame instead of 12.
 
-A graph which uses another one gets its slices as they are, and may put copies of
+A graph which uses another one gets its slices as they are, and may put references to
 them somewhere. A slice is only another name for a part of a value, so it is cut
 right after the join it is of, and needs no work list of its own. At first
 nothing but drawing was thought to read slices, and a graph with a window of glass

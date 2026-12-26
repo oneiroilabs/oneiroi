@@ -68,15 +68,15 @@ pub struct SurfaceStage {
     picker: Picker,
     /// By the name of the type, `None` where Godot refused them.
     passes: HashMap<&'static str, Option<Passes>>,
-    /// Of copies which are places of a block, once there are some.
+    /// Of references which are places of a block, once there are some.
     blocks: Option<Option<[blocks::Passes; 2]>>,
-    /// What makes copies on points, by the name of the type those are spread over.
+    /// What makes references on points, by the name of the type those are spread over.
     scatters: HashMap<&'static str, Option<[scatter::Passes; 2]>>,
-    /// Copies the constants of materials.
+    /// Copies the material values.
     gather: Pass,
     /// Whether they cast shadows as well.
     shaders: HashMap<(ShaderKey, bool), Option<Gd<Shader>>>,
-    /// By the name of the type of their copies, `None` where there is none.
+    /// By the name of the type of their references, `None` where there is none.
     line_shaders: HashMap<&'static str, Option<Gd<Shader>>>,
     steps: Gd<ArrayMesh>,
     images: Images,
@@ -247,7 +247,7 @@ impl SurfaceStage {
                 .all(|shadows| self.shader(drawable, rows, material, shadows).is_some())
     }
 
-    /// Makes the passes for copies which are places of a block, once somebody has some.
+    /// Makes the passes for references which are places of a block, once somebody has some.
     fn can_cull_blocks(&mut self) -> bool {
         let made = self.blocks.get_or_insert_with(|| {
             blocks::passes(&mut self.rd)
@@ -562,7 +562,7 @@ impl SurfaceStage {
             .pick(&mut self.rd, &self.groups, &seen, words, point, found);
     }
 
-    /// How many rows the copies `id` shows first are kept in: places which others are in,
+    /// How many rows the references `id` shows first are kept in: places which others are in,
     /// places of a block, and the rows of the block. For checks only.
     #[cfg(feature = "check")]
     pub fn kept(&self, id: ShownId) -> [u32; 3] {
@@ -580,7 +580,7 @@ impl SurfaceStage {
         ready.map_or([0; 3], rows)
     }
 
-    /// How many pieces and whole copies the camera sees of everything `id` shows and what is
+    /// How many pieces and whole references the camera sees of everything `id` shows and what is
     /// drawn with it, how many triangles they are, and then both for the shadows. Waits for the device: for checks only.
     #[cfg(feature = "check")]
     pub fn drawn(&mut self, id: ShownId) -> [u32; 4] {

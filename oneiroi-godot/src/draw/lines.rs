@@ -48,7 +48,7 @@ pub(super) fn steps() -> Gd<ArrayMesh> {
     steps
 }
 
-/// The shader of `drawable`, which is copies of a line.
+/// The shader of `drawable`, which is references to a line.
 pub(super) fn shader(drawable: &Drawable) -> Result<Gd<Shader>, ShaderError> {
     let mut shader = Shader::new_gd();
     shader.set_code(&spatial(drawable)?);
@@ -158,9 +158,9 @@ impl Lines {
             return;
         };
         let slots = ready.summary.slots;
-        let copies = ready.rows.map_or(1, |(_, count)| count);
+        let references = ready.rows.map_or(1, |(_, count)| count);
         let places = ready.block.as_ref().map_or(1, Block::count);
-        let count = (places * u64::from(copies) * u64::from(slots)).min(MOST_PIECES) as u32;
+        let count = (places * u64::from(references) * u64::from(slots)).min(MOST_PIECES) as u32;
         if count != self.count {
             self.count = count;
             server.multimesh_allocate_data(
@@ -231,17 +231,17 @@ mod tests {
     fn every_line_has_a_shader() {
         let mut registry = NodeRegistry::new();
         nodes::register(&mut registry);
-        let copies = registry.drawables().filter(|drawable| {
-            let is_copies = drawable.ty.prototype.is_some() && drawable.scatter.is_none();
-            drawable.topology == Topology::Line && is_copies
+        let references = registry.drawables().filter(|drawable| {
+            let is_references = drawable.ty.prototype.is_some() && drawable.scatter.is_none();
+            drawable.topology == Topology::Line && is_references
         });
         let mut lines = 0;
-        for drawable in copies {
+        for drawable in references {
             let code = spatial(drawable).unwrap_or_else(|error| panic!("{error}"));
             // From the image all values are in, and not from a buffer no material has.
             assert!(code.contains("texelFetch(words, "), "{code}");
             lines += 1;
         }
-        assert_eq!(lines, 2, "copies of curves and of circles");
+        assert_eq!(lines, 2, "references to curves and of circles");
     }
 }

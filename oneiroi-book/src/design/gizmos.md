@@ -159,7 +159,7 @@ fence. Its handles belong at the first of those posts.
   somewhere, and the gizmo goes along.
 - **Whose rule:** none is written twice. The document copies those nodes into a small
   graph, with a circle in place of the shape, runs it on the CPU, and reads where the
-  first copy went. So random sizes and turns are right as well.
+  first reference went. So random sizes and turns are right as well.
 - **The overlay** gets that place next to the gizmo, and sees it through a camera
   moved there. Everything else is calculated in the space of the node, so arrows and
   snapping are about its own axes, the numbers which are typed in.
@@ -189,9 +189,9 @@ fence. Its handles belong at the first of those posts.
 
 | Considered | Why not |
 |---|---|
-| Reading where copies went from what the preview ran | It is on the GPU, and reading it back is late by some frames |
+| Reading where references went from what the preview ran | It is on the GPU, and reading it back is late by some frames |
 | Calculating transforms in the document | The rules of Instance on Points would be there twice |
-| Handles at every copy | The same numbers a hundred times over; the first copy is enough to see what they do |
+| Handles at every reference | The same numbers a hundred times over; the first reference is enough to see what they do |
 | Turning a calculated value around, so dragging `a + b` changes `a` | Nobody can tell which of both was meant |
 
 ## Limits
@@ -199,5 +199,5 @@ fence. Its handles belong at the first of those posts.
 - A profile is drawn around the origin, not where Sweep puts it along its spine.
 - The points of a curve which are linked are shown only for lists of vectors, not for
   control points with weights.
-- Copies on points of a surface, as from Distribute Points, are not followed.
+- References on points of a surface, as from Distribute Points, are not followed.
 - Outputs are not drawn, like the frames of Sample Curve as small axes.

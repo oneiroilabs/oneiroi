@@ -975,7 +975,7 @@ impl PreviewPipeline {
     }
 }
 
-/// Whether `drawn` is drawn into the shadow map. Copies on points are not
+/// Whether `drawn` is drawn into the shadow map. References on points are not
 /// yet.
 fn casts_shadow(drawn: &DrawItem) -> bool {
     drawn.drawable.topology == Topology::Surface && drawn.source.is_none()

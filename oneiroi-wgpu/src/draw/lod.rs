@@ -22,7 +22,7 @@ use crate::background::PipelineCache;
 /// are cut, besides the one every patch has.
 pub(super) const LOD_SPLIT_CAPACITY: u32 = 1 << 16;
 
-/// How many patches of copies a view looks at at most, if the others can be
+/// How many patches of references a view looks at at most, if the others can be
 /// drawn with a single step.
 pub(super) const MOST_LOOKED_AT: u32 = (1 << 20) - LOD_SPLIT_CAPACITY;
 
@@ -82,8 +82,8 @@ pub(super) struct LodBuffers {
 
 /// What the LOD prepass of a view binds, see [`LodShader`]: the page,
 /// which all views of a dispatch share, and an element of each binding
-/// array. Those are its [`LodArgs`], for copies the page of the rows,
-/// the one of the offsets of the groups, the [`CopyArgs`](oneiroi_shaders::CopyArgs) and where
+/// array. Those are its [`LodArgs`], for references the page of the rows,
+/// the one of the offsets of the groups, the [`ReferenceArgs`](oneiroi_shaders::ReferenceArgs) and where
 /// the visible ones are, and then the records, the sorted list and the
 /// state.
 pub(super) struct ViewPrepass {
@@ -500,7 +500,7 @@ mod tests {
     /// Many trees: 672,000 blossoms of 13 patches each. All of them are drawn,
     /// and only some need a record.
     #[test]
-    fn small_copies_take_a_place_and_no_record() {
+    fn small_references_take_a_place_and_no_record() {
         let limits = wgpu::Limits::default();
         let patches = 672_000 * 13;
         let room = LodRoom::new(patches, LOD_SPLIT_CAPACITY, true, 0, &limits);

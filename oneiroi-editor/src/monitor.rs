@@ -275,7 +275,7 @@ pub struct DrawGpu {
     /// From where the first pass began to where the last ended, in ms:
     /// the gaps between them included.
     pub span: f32,
-    /// Culling, copies on points and the LOD prepass, in ms.
+    /// Culling, references on points and the LOD prepass, in ms.
     pub prepare: f32,
     /// Drawing into the shadow map, in ms.
     pub shadow: f32,

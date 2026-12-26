@@ -15,9 +15,9 @@ use oneiroi::{
     material::{ColorSpace, Faces, reads_coordinates},
     node::Drawable,
     shaders::{
-        BlockArgs, COPY_CELLS, CopyArgs, CullArgs, GridChoice, Grids, GridsFor, Groups, LodArgs,
-        LodShader, MAX_LOD_LEVEL, NO_GRIDS, PIECE_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place,
-        ScatterArgs, Sight, around_of, eye_of,
+        BlockArgs, CullArgs, GridChoice, Grids, GridsFor, Groups, LodArgs, LodShader,
+        MAX_LOD_LEVEL, NO_GRIDS, PIECE_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place,
+        REFERENCE_CELLS, ReferenceArgs, ScatterArgs, Sight, around_of, eye_of,
         items::{DrawItem, ItemMaterial, JoinedShapes},
         share_of,
     },
@@ -38,14 +38,14 @@ use super::{
     words::{self, Words},
 };
 
-/// Copies smaller than this many pixels across are too small to see.
+/// References smaller than this many pixels across are too small to see.
 const MIN_PIXELS: f32 = 1.0;
 
-/// Copies fewer pixels across are thinned out where there are many, as in all hosts.
+/// References fewer pixels across are thinned out where there are many, as in all hosts.
 const THIN_PIXELS: f32 = 6.0;
-pub(super) const THIN_COPIES: u32 = 1 << 13;
+pub(super) const THIN_REFERENCES: u32 = 1 << 13;
 
-/// How many pixels high a view may be for the grids of whole copies to be the best ones.
+/// How many pixels high a view may be for the grids of whole references to be the best ones.
 const MOST_PIXELS: f32 = 4096.0;
 
 /// What a frame is seen by.
@@ -62,11 +62,11 @@ pub(super) struct Likeness {
     scenario: Rid,
     /// The paths of the images it reads.
     images: Vec<Arc<str>>,
-    /// The type copies are scattered over by the surfaces themselves.
+    /// The type references are scattered over by the surfaces themselves.
     pub source: Option<&'static str>,
-    /// Whether its copies are places of a block.
+    /// Whether its references are places of a block.
     pub block: bool,
-    /// Every place has room for as many copies and patches as the largest value has, so
+    /// Every place has room for as many references and patches as the largest value has, so
     /// large ones stay among themselves: the next power of two of both.
     room: (u32, u32),
 }
@@ -80,7 +80,7 @@ pub(super) struct ShaderKey {
     /// A bit for each image of which the colors are only numbers, which Godot wants to
     /// know in the shader.
     linear: u32,
-    /// Whether it draws copies the view makes itself.
+    /// Whether it draws references the view makes itself.
     scattered: bool,
 }
 
@@ -146,7 +146,7 @@ pub(super) struct Drawn {
     pub places: Rid,
     /// Whether each of them is one of [`DrawGroup::shown`]. Else all are of the only one.
     pub apart: bool,
-    /// Of the copies the view makes itself.
+    /// Of the references the view makes itself.
     pub rows: Option<Rid>,
     pub world: Mat4,
     /// Whether the back is not drawn.
@@ -197,13 +197,13 @@ pub(super) struct DrawGroup {
     copied: bool,
     /// What the pieces were found for. They stay while it is the same.
     looked: Option<[LodArgs; 2]>,
-    /// The elements copies are scattered over, and how many are made at most for the
+    /// The elements references are scattered over, and how many are made at most for the
     /// camera and for the shadows.
     scattered: Option<(Spread, [u32; 2])>,
-    /// How many copies of a block have their patches looked at, by the camera and by the
+    /// How many references to a block have their patches looked at, by the camera and by the
     /// shadows.
     block: Option<[u32; 2]>,
-    /// How many frames copies are still made for, until as many are as there is room for.
+    /// How many frames references are still made for, until as many are as there is room for.
     settling: u32,
 }
 
@@ -346,7 +346,7 @@ impl DrawGroup {
             let wanted = GridsFor {
                 error: ERRORS[at],
                 most_steps: 1 << MAX_LOD_LEVEL,
-                most_cells: COPY_CELLS,
+                most_cells: REFERENCE_CELLS,
                 one_sided: one_sided[at],
                 choice,
             };
@@ -354,7 +354,7 @@ impl DrawGroup {
         });
 
         let places = members.len() as u32;
-        let copies = places * shapes.rows_each;
+        let references = places * shapes.rows_each;
         // Some more than there are, so that not every new one needs new buffers.
         let room = places.next_power_of_two();
         let room = |rows: u32| Room {
@@ -424,11 +424,11 @@ impl DrawGroup {
             None => (0, places * PLACE_WORDS),
         };
         let step = detail.and_then(|detail| detail.single_step());
-        let args = CopyArgs {
+        let args = ReferenceArgs {
             grids: [0; _],
             grids_mirrored: 0,
             rows_offset: 0,
-            rows: copies,
+            rows: references,
             groups_offset: values_offset + (shapes.values.len() * PLACED_VALUE_WORDS) as u32,
             groups: shapes.spheres.len() as u32,
             elements: 0,
@@ -450,15 +450,15 @@ impl DrawGroup {
         };
         let surfaces = self.surfaces.iter_mut().flatten().enumerate();
         for (at, surface) in surfaces {
-            let args = CopyArgs {
+            let args = ReferenceArgs {
                 rows: match (block, made) {
-                    (Some(_), _) => rooms[at].copies,
+                    (Some(_), _) => rooms[at].references,
                     (None, Some(made)) => made[at],
-                    (None, None) => copies,
+                    (None, None) => references,
                 },
                 ..args
             };
-            surface.set_copies(rd, args, grids[at], &shapes.spheres);
+            surface.set_references(rd, args, grids[at], &shapes.spheres);
         }
         self.table.clear();
         self.table.resize(values_offset as usize, 0);
@@ -694,7 +694,7 @@ impl DrawGroup {
                 rows: self.values.len() as u32 * shapes.rows_each,
                 slots: shapes.slots,
                 vertices: 0,
-                thin_pixels: match shapes.rows_each >= THIN_COPIES {
+                thin_pixels: match shapes.rows_each >= THIN_REFERENCES {
                     true => THIN_PIXELS,
                     false => 0.0,
                 },

@@ -45,7 +45,7 @@ impl Case {
     }
 }
 
-/// Copies, tubes, and what artists see: whole graphs in the editor.
+/// References, tubes, and what artists see: whole graphs in the editor.
 pub const CASES: [Case; 10] = [
     Case {
         kind: Kind::Example,

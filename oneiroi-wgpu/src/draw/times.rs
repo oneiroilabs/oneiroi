@@ -22,9 +22,9 @@ pub(super) struct PassTimes {
 /// What a pass of the draw stage does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PassKind {
-    /// Culls copies against the view.
+    /// Culls references against the view.
     Cull,
-    /// Makes copies on points.
+    /// Makes references on points.
     Scatter,
     /// A step of the LOD prepass, which finds the detail of every piece.
     Prepass,
