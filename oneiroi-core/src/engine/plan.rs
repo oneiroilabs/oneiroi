@@ -12,10 +12,10 @@ use crate::{
     key::{ContentKey, KeyMap},
 };
 
-/// The work of one batch, and what comes between it and the next.
-type Batch = (Vec<Work>, Vec<Between>);
+/// One work list, and what comes between it and the next.
+type WorkList = (Vec<Work>, Vec<Between>);
 
-/// What the engine does itself between two batches of work.
+/// What the engine does itself between two work lists.
 enum Between {
     Join(Join),
     Slice(Slice),
@@ -24,25 +24,25 @@ enum Between {
 /// When a value is there.
 #[derive(Clone, Copy)]
 enum Made {
-    /// Made by the work of a batch, whose nodes are run in order.
+    /// Made by the work of a list, whose nodes are run in order.
     In(usize),
-    /// Made between a batch and the next one.
+    /// Made between a list and the next one.
     After(usize),
 }
 
 impl Made {
-    /// The first batch which can read it.
+    /// The first list which can read it.
     fn read_by(self) -> usize {
         match self {
-            Self::In(batch) => batch,
-            Self::After(batch) => batch + 1,
+            Self::In(list) => list,
+            Self::After(list) => list + 1,
         }
     }
 
-    /// The first batch a slice of it can be cut after.
+    /// The first list a slice of it can be cut after.
     fn cut_after(self) -> usize {
         match self {
-            Self::In(batch) | Self::After(batch) => batch,
+            Self::In(list) | Self::After(list) => list,
         }
     }
 }
@@ -50,7 +50,7 @@ impl Made {
 impl<E: Executor> Engine<E> {
     /// Brings every output of every instance into the store.
     ///
-    /// All instances are planned first and executed as a single batch, so
+    /// All instances are planned first and executed as a single list, so
     /// a backend sees everything that is new this frame at once. Returns
     /// how many nodes had to run.
     pub fn evaluate<'a>(&mut self, instances: impl IntoIterator<Item = &'a mut Instance>) -> usize {
@@ -128,12 +128,12 @@ impl<E: Executor> Engine<E> {
     /// first time, then only what depends on a parameter which changed.
     fn derive_keys(&mut self, instance: &mut Instance) {
         let id = instance.program;
-        let statics = &*self.statics.find(&self.programs, id);
+        let constants = &*self.constants.find(&self.programs, id);
         let program = self.programs.get(id);
         match &mut instance.keys {
             None => {
                 let keys =
-                    Keys::of_instance(statics, &self.programs, program, &instance.param_keys);
+                    Keys::of_instance(constants, &self.programs, program, &instance.param_keys);
                 instance.keys = Some(Arc::new(keys));
             }
             // Only copied while an instance which follows it still has them.
@@ -146,7 +146,7 @@ impl<E: Executor> Engine<E> {
             Some(_) => {}
         }
         instance.changed.clear();
-        if !statics.pinned && !self.to_pin.contains(&id) {
+        if !constants.pinned && !self.to_pin.contains(&id) {
             self.to_pin.push(id);
         }
     }
@@ -155,10 +155,10 @@ impl<E: Executor> Engine<E> {
     /// returns their keys and those of their companions.
     fn ensure_outputs(&mut self, instance: &Instance) -> Vec<ContentKey> {
         let program = self.programs.get(instance.program);
-        let statics = self.statics.get(instance.program).unwrap();
+        let constants = self.constants.get(instance.program).unwrap();
         let keys = instance.keys.as_ref().unwrap();
-        // Once its boundary is pinned, the constant part is there for sure.
-        let constant = statics.pinned.then_some(statics.dynamic.as_slice());
+        // Once its boundary is pinned, the constants are there for sure.
+        let constant = constants.pinned.then_some(constants.dynamic.as_slice());
         let scope = Scope {
             program,
             keys,
@@ -176,7 +176,7 @@ impl<E: Executor> Engine<E> {
         // Once the boundary is pinned, the constant outputs are there.
         let all: Vec<usize>;
         let outputs = match constant {
-            Some(_) => &statics.dynamic_outputs,
+            Some(_) => &constants.dynamic_outputs,
             None => {
                 all = (0..program.outputs.len()).collect();
                 &all
@@ -201,10 +201,10 @@ impl<E: Executor> Engine<E> {
     }
 
     /// Holds the outputs of `instance` once all of them are there and its
-    /// constant part is pinned: until a parameter changes, planning it is
+    /// constants are pinned: until a parameter changes, planning it is
     /// skipped. `planned` is how much work there was before its outputs.
     fn settle(&mut self, instance: &mut Instance, planned: usize, wanted: Vec<ContentKey>) {
-        let pinned = self.statics.get(instance.program).unwrap().pinned;
+        let pinned = self.constants.get(instance.program).unwrap().pinned;
         let settled = pinned
             && self.work.len() == planned
             && wanted.iter().all(|key| self.store.contains(*key));
@@ -248,18 +248,18 @@ impl<E: Executor> Engine<E> {
 
     /// Runs work and the joins between it. Returns how many nodes ran.
     ///
-    /// Work goes to the backend in batches by how many joins it waits for one after
-    /// the other, and every join runs right after the batch which makes the last of
-    /// its inputs. That is as many batches as the longest chain of joins, however
+    /// Work goes to the backend in lists by how many joins it waits for one after
+    /// the other, and every join runs right after the list which makes the last of
+    /// its inputs. That is as many lists as the longest chain of joins, however
     /// many joins there are.
     fn run_around_joins(&mut self, steps: Vec<Step>) -> usize {
         // Values from before are there from the start.
         let mut made: KeyMap<Made> = KeyMap::default();
-        let mut batches: Vec<Batch> = Vec::new();
-        let batch = |index: Option<usize>, batches: &mut Vec<Batch>| {
+        let mut lists: Vec<WorkList> = Vec::new();
+        let list = |index: Option<usize>, lists: &mut Vec<WorkList>| {
             let index = index.unwrap_or(0);
-            if batches.len() <= index {
-                batches.resize_with(index + 1, Default::default);
+            if lists.len() <= index {
+                lists.resize_with(index + 1, Default::default);
             }
             index
         };
@@ -267,15 +267,15 @@ impl<E: Executor> Engine<E> {
             match step {
                 Step::Work(work) => {
                     let inputs = work.inputs.iter().filter_map(|key| made.get(key));
-                    let index = batch(inputs.map(|made| made.read_by()).max(), &mut batches);
+                    let index = list(inputs.map(|made| made.read_by()).max(), &mut lists);
                     made.extend(work.outputs.iter().map(|key| (*key, Made::In(index))));
-                    batches[index].0.push(work);
+                    lists[index].0.push(work);
                 }
                 Step::Join(join) => {
                     let inputs = join.inputs.iter().chain(&join.groups);
                     let inputs = inputs.filter_map(|key| made.get(key));
-                    // A join of a join waits for a batch as well: both write on the backend.
-                    let index = batch(inputs.map(|made| made.read_by()).max(), &mut batches);
+                    // A join of a join waits for a list as well: both write on the backend.
+                    let index = list(inputs.map(|made| made.read_by()).max(), &mut lists);
                     let outputs = [Some(join.output), join.offsets, join.starts];
                     made.extend(
                         outputs
@@ -283,22 +283,22 @@ impl<E: Executor> Engine<E> {
                             .flatten()
                             .map(|key| (key, Made::After(index))),
                     );
-                    batches[index].1.push(Between::Join(join));
+                    lists[index].1.push(Between::Join(join));
                 }
                 // A slice is only another name for a part of what is there, so it can be
                 // cut right after the join which made that.
                 Step::Slice(slice) => {
                     let inputs = [slice.value, slice.starts];
                     let inputs = inputs.iter().filter_map(|key| made.get(key));
-                    let index = batch(inputs.map(|made| made.cut_after()).max(), &mut batches);
+                    let index = list(inputs.map(|made| made.cut_after()).max(), &mut lists);
                     made.insert(slice.output, Made::After(index));
-                    batches[index].1.push(Between::Slice(slice));
+                    lists[index].1.push(Between::Slice(slice));
                 }
                 Step::ForEach(_) => unreachable!("calls for each element are run apart"),
             }
         }
         let mut ran = 0;
-        for (work, joins) in batches {
+        for (work, joins) in lists {
             // Also without any work, as joins of joins have none between them.
             ran += work.len();
             self.executor.execute(&mut self.store, &work);

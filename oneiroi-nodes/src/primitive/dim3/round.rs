@@ -270,7 +270,7 @@ impl Cylinder {
 impl DataType for Cylinder {
     const NAME: &'static str = "cylinder";
     const WGSL: &'static str = "Cylinder";
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("rotation", FieldType::Vec4),
@@ -414,7 +414,7 @@ impl Cone {
 impl DataType for Cone {
     const NAME: &'static str = "cone";
     const WGSL: &'static str = "Cone";
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("rotation", FieldType::Vec4),

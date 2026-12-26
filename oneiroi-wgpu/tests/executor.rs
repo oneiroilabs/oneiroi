@@ -33,7 +33,7 @@ fn executor() -> Option<GpuExecutor> {
     let (device, queue) = device(|_| {})?;
     let mut executor = GpuExecutor::new(device, queue);
     // What is checked here is what the device does, however small.
-    executor.set_placing(oneiroi_wgpu::Placing::Device);
+    executor.set_processor_choice(oneiroi_wgpu::ProcessorChoice::Device);
     Some(executor)
 }
 
@@ -211,7 +211,7 @@ fn a_value_asked_for_arrives_later() {
     assert_close(&arrived, &frames(&mut cpu, &mut instance));
 }
 
-/// Batch, nodes, nodes on the GPU, dispatches and downloads of each level
+/// Work list, nodes, nodes on the GPU, dispatches and downloads of each level
 /// of the last run.
 fn levels(gpu: &Engine<GpuExecutor>) -> Vec<(u32, u32, u32, u32, u32)> {
     gpu.executor()
@@ -219,7 +219,7 @@ fn levels(gpu: &Engine<GpuExecutor>) -> Vec<(u32, u32, u32, u32, u32)> {
         .iter()
         .map(|level: &LevelStats| {
             (
-                level.batch,
+                level.work_list,
                 level.nodes,
                 level.on_gpu,
                 level.dispatches,
@@ -237,7 +237,7 @@ fn each_run_says_what_its_levels_ran() {
     let program = program(&mut gpu, 9);
     let mut instance = gpu.instantiate(program);
 
-    // The curve, then its frames, which read it: two levels of one batch.
+    // The curve, then its frames, which read it: two levels of one work list.
     // The curve takes two passes, its pieces and its segments.
     frames(&mut gpu, &mut instance);
     assert_eq!(levels(&gpu), [(0, 1, 1, 2, 0), (0, 1, 1, 1, 0)]);
@@ -306,7 +306,7 @@ fn small_work_the_cpu_can_read_runs_there() {
     let Some(mut gpu) = executor() else {
         return;
     };
-    gpu.set_placing(oneiroi_wgpu::Placing::Cheapest);
+    gpu.set_processor_choice(oneiroi_wgpu::ProcessorChoice::Cheapest);
     let mut gpu = Engine::new(gpu);
     let mut cpu = Engine::default();
     let (gpu_program, cpu_program) = (program(&mut gpu, 9), program(&mut cpu, 9));
@@ -872,7 +872,7 @@ fn a_scaled_sweep_runs_on_the_gpu() {
 }
 
 /// A curve of constant points, sampled, and moved by the only parameter: its
-/// constant part runs on the GPU when it is folded.
+/// constants run on the GPU when they are folded.
 #[test]
 fn a_program_folds_on_the_gpu_as_on_the_cpu() {
     let Some(mut gpu) = gpu() else {
@@ -1036,7 +1036,7 @@ mod join {
         let Some(mut gpu) = executor() else {
             return;
         };
-        gpu.set_placing(oneiroi_wgpu::Placing::Cheapest);
+        gpu.set_processor_choice(oneiroi_wgpu::ProcessorChoice::Cheapest);
         let mut gpu = Engine::new(gpu);
         let mut cpu = Engine::default();
         let (on_gpu, on_cpu) = (program(&mut gpu), program(&mut cpu));
@@ -1175,7 +1175,7 @@ fn values_larger_than_a_binding_or_a_buffer_are_made_on_the_cpu() {
         return;
     };
     let mut executor = GpuExecutor::new(device.clone(), queue.clone());
-    executor.set_placing(oneiroi_wgpu::Placing::Device);
+    executor.set_processor_choice(oneiroi_wgpu::ProcessorChoice::Device);
     let mut gpu = Engine::new(executor);
     let programs = (program(&mut gpu, 6), program(&mut cpu, 6));
     let mebibyte = (1 << 20) / size_of::<EvaluatedFrame>() as u32;
@@ -1210,14 +1210,14 @@ fn values_larger_than_a_binding_or_a_buffer_are_made_on_the_cpu() {
     }
 }
 
-/// What the device has at `handle` in `page`.
+/// What the device has at `location` in `page`.
 fn words_of(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     page: &wgpu::Buffer,
-    handle: oneiroi_core::store::Handle,
+    location: oneiroi_core::store::Location,
 ) -> Vec<u32> {
-    let size = u64::from(handle.len) * 4;
+    let size = u64::from(location.len) * 4;
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size,
@@ -1225,7 +1225,7 @@ fn words_of(
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(page, u64::from(handle.offset) * 4, &staging, 0, size);
+    encoder.copy_buffer_to_buffer(page, u64::from(location.offset) * 4, &staging, 0, size);
     queue.submit([encoder.finish()]);
     staging.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -1239,7 +1239,7 @@ fn many_values_are_moved_through_several_buffers() {
         return;
     };
     let mut executor = GpuExecutor::new(device.clone(), queue.clone());
-    executor.set_placing(oneiroi_wgpu::Placing::Device);
+    executor.set_processor_choice(oneiroi_wgpu::ProcessorChoice::Device);
     let mut gpu = Engine::new(executor);
     let programs = (program(&mut gpu, 6), program(&mut cpu, 6));
     let samples = |n: u32| (1 << 20) / size_of::<EvaluatedFrame>() as u32 - n;
@@ -1277,9 +1277,9 @@ fn many_values_are_moved_through_several_buffers() {
         assert_close(bytemuck::cast_slice(frames), bytemuck::cast_slice(expected));
     }
     for (n, key) in inserted.iter().enumerate() {
-        let handle = store.get(*key).unwrap();
-        let mirrored = executor.page(handle.page).unwrap();
-        let words = words_of(&device, &queue, mirrored, handle);
+        let location = store.get(*key).unwrap();
+        let mirrored = executor.page(location.page).unwrap();
+        let words = words_of(&device, &queue, mirrored, location);
         assert!(words == page(n as u32), "page {n}");
     }
 }

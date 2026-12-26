@@ -675,7 +675,7 @@ impl ProgramBuilder {
             });
         }
 
-        let grouped = ty.parts
+        let grouped = ty.composite
             || inputs
                 .iter()
                 .any(|input| self.slot(*input).groups.is_some());

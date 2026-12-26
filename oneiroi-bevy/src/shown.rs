@@ -107,7 +107,7 @@ pub struct Drawn {
     pub views: Vec<DrawnView>,
     pub materials: Vec<Option<DrawnMaterial>>,
     /// The constants of all materials, one after the other.
-    pub constants: Vec<(Buffer, store::Handle)>,
+    pub constants: Vec<(Buffer, store::Location)>,
     /// How it is drawn together with others, if it can be.
     pub look: Option<DrawnLook>,
     /// Whether any of the materials has a [`DrawnMaterial::bake`].
@@ -370,7 +370,7 @@ fn place(
 fn look_of(
     known: &mut Known,
     parts: Vec<DrawnPart>,
-    (materials, constants): (&[Option<DrawnMaterial>], &[(Buffer, store::Handle)]),
+    (materials, constants): (&[Option<DrawnMaterial>], &[(Buffer, store::Location)]),
 ) -> DrawnLook {
     let slots = match known.images {
         Images::Bindless => false,

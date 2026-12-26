@@ -5,7 +5,9 @@ use oneiroi_core::{node::Items, types::DataType};
 use oneiroi_graph::{Inline, Input, NodeId, NodeKind, Value};
 use oneiroi_nodes::{
     curve::{CURVE_2D, curve2d::INTERPOLATIONS, nurbs::CurveSegment},
-    meta::gizmo::{Constraint, Edit, Gizmo, GizmoInputs, GizmoMeta, Guide, Handle, Move, Shape},
+    meta::gizmo::{
+        Constraint, Edit, Gizmo, GizmoInputs, GizmoMeta, Guide, Handle, HandleShape, Move,
+    },
     value::{COMBINE_XYZ, F32, VEC3},
 };
 
@@ -147,7 +149,7 @@ impl<H: Host> Document<H> {
                 let held = !edits
                     .iter()
                     .all(|edit| self.sources(node, &inputs, edit).is_some());
-                if held && handle.shape == Shape::Dot {
+                if held && handle.shape == HandleShape::Dot {
                     guides.push(Guide::Point(handle.at));
                 }
                 !held

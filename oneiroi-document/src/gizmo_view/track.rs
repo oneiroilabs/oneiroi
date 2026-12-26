@@ -3,7 +3,7 @@
 use std::f32::consts::{PI, TAU};
 
 use glam::{Vec2, Vec3};
-use oneiroi_nodes::meta::gizmo::{Constraint, Handle, Move, Shape};
+use oneiroi_nodes::meta::gizmo::{Constraint, Handle, HandleShape, Move};
 
 use super::{Held, outline::RING};
 use crate::Lens;
@@ -153,7 +153,7 @@ impl Track {
                     None => {
                         // How a point in front moves on the screen as it turns.
                         let radius = match handle.shape {
-                            Shape::Ring => RING * lens.pixel(center),
+                            HandleShape::Ring => RING * lens.pixel(center),
                             _ => from.distance(center),
                         };
                         let near = center + nearest(axis, view) * radius;

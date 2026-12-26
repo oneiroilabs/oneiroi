@@ -57,7 +57,7 @@ impl Sphere {
 impl DataType for Sphere {
     const NAME: &'static str = "sphere";
     const WGSL: &'static str = "Sphere";
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("rotation", FieldType::Vec4),

@@ -54,7 +54,7 @@ impl<E: Executor> Engine<E> {
         let len = self
             .store
             .touch(source)
-            .map_or(0, |handle| handle.len / ty.words);
+            .map_or(0, |location| location.len / ty.words);
 
         // A run for every group of what the elements are taken of, or for
         // every element if it has no groups.
@@ -145,7 +145,10 @@ impl<E: Executor> Engine<E> {
             let words = words[index];
             let mut offsets = vec![0u32];
             for part in parts {
-                let len = self.store.get(*part).map_or(0, |handle| handle.len / words);
+                let len = self
+                    .store
+                    .get(*part)
+                    .map_or(0, |location| location.len / words);
                 offsets.push(offsets.last().unwrap() + len);
             }
             self.store.insert(outputs[count + index], &offsets);

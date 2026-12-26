@@ -39,7 +39,7 @@ impl Program {
 
     /// This program with only the operations `keep`, and in place of every
     /// slot it still needs which no kept operation makes, the constant in
-    /// `values`: what folding its constant part leaves of it. A constant
+    /// `values`: what folding its constants leaves of it. A constant
     /// keeps the key it was derived under, so the rest of the program finds
     /// the same results as before.
     ///

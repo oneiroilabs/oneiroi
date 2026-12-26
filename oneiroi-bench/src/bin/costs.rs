@@ -62,8 +62,8 @@ fn time(node: &'static NodeDef, kernel: &GpuKernel, example: &[Vec<u32>]) -> Tim
             .unwrap_or(0) as usize;
     }
     times.sort_by(f64::total_cmp);
-    let handles: Vec<_> = inputs.iter().filter_map(|key| store.get(*key)).collect();
-    let work = (kernel.work)(&Inputs::new(&store, node, &handles), elements);
+    let locations: Vec<_> = inputs.iter().filter_map(|key| store.get(*key)).collect();
+    let work = (kernel.work)(&Inputs::new(&store, node, &locations), elements);
     Timed {
         elements,
         took: times[times.len() / 2],

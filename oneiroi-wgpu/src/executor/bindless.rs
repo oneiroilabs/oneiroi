@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use oneiroi_core::{
     compute::{CALL_WINDOW, Memory, gather},
-    store::Handle,
+    store::Location,
 };
 
 use super::{GpuExecutor, MAX_PAGES};
@@ -103,12 +103,12 @@ impl GpuExecutor {
     }
 
     /// Whether a value is somewhere every kernel can reach it.
-    pub(super) fn page_reachable(&self, handle: &Handle) -> bool {
+    pub(super) fn page_reachable(&self, location: &Location) -> bool {
         let Some(bindless) = &self.bindless else {
             return false;
         };
-        let there = (handle.page as usize) < self.pages.len();
-        handle.page < bindless.max_pages && (!there || self.whole_page(handle.page).is_some())
+        let there = (location.page as usize) < self.pages.len();
+        location.page < bindless.max_pages && (!there || self.whole_page(location.page).is_some())
     }
 
     /// The bind group of every page.

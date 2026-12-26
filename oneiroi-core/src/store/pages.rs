@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ptr::NonNull};
 
-use crate::store::{Handle, Store};
+use crate::store::{Location, Store};
 
 /// Default page size: 1 MiB.
 pub const PAGE_WORDS: u32 = 1 << 18;
@@ -140,13 +140,13 @@ impl Page {
 impl Store {
     /// Room for `len` words: the smallest free range which fits, or a new
     /// page if none does. See [`MOST_BOUND_WORDS`] for what is not shared.
-    pub(super) fn alloc(&mut self, len: u32) -> Handle {
+    pub(super) fn alloc(&mut self, len: u32) -> Location {
         if len == 0 {
             if self.pages.is_empty() {
                 self.pages.push(Page::new(self.page_words));
                 self.add_free_range(0, 0, self.page_words);
             }
-            return Handle {
+            return Location {
                 page: 0,
                 offset: 0,
                 len,
@@ -161,7 +161,7 @@ impl Store {
             if found > len {
                 self.add_free_range(page, offset + len, found - len);
             }
-            return Handle { page, offset, len };
+            return Location { page, offset, len };
         }
 
         let page = self.pages.len() as u32;
@@ -170,24 +170,24 @@ impl Store {
         if words > len {
             self.add_free_range(page, len, words - len);
         }
-        Handle {
+        Location {
             page,
             offset: 0,
             len,
         }
     }
 
-    /// Gives the room of `handle` back, merged with the free ranges next to
+    /// Gives the room of `location` back, merged with the free ranges next to
     /// it.
-    pub(super) fn free(&mut self, handle: Handle) {
-        if handle.len == 0 {
+    pub(super) fn free(&mut self, location: Location) {
+        if location.len == 0 {
             return;
         }
-        let Handle {
+        let Location {
             page,
             mut offset,
             mut len,
-        } = handle;
+        } = location;
         let free = &mut self.pages[page as usize].free;
         if let Some((&before, &before_len)) = free.range(..offset).next_back()
             && before + before_len == offset
@@ -197,9 +197,9 @@ impl Store {
             offset = before;
             len += before_len;
         }
-        if let Some(after_len) = free.remove(&(handle.offset + handle.len)) {
+        if let Some(after_len) = free.remove(&(location.offset + location.len)) {
             self.free_ranges
-                .remove(&(after_len, page, handle.offset + handle.len));
+                .remove(&(after_len, page, location.offset + location.len));
             len += after_len;
         }
         self.add_free_range(page, offset, len);

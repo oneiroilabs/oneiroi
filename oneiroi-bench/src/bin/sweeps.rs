@@ -144,7 +144,7 @@ impl Bench {
         oneiroi_nodes::register(&mut registry);
         let mut executor = GpuExecutor::new(device.clone(), queue.clone());
         assert!(executor.is_supported(), "the device can not run graphs");
-        executor.set_placing(oneiroi_wgpu::Placing::Device);
+        executor.set_processor_choice(oneiroi_wgpu::ProcessorChoice::Device);
         let mut engine = Engine::new(executor);
 
         let mut b = ProgramBuilder::new("sweeps");
@@ -234,7 +234,7 @@ impl Bench {
         let key = self.engine.output_key(&self.instance, "surface").unwrap();
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
-        let handle = store.get(key).expect("the tubes were swept");
+        let location = store.get(key).expect("the tubes were swept");
         self.renderer.look_from(
             &self.device,
             &self.queue,
@@ -248,7 +248,7 @@ impl Bench {
             &self.queue,
             SIZE,
             self.registry.drawable(&TubePatch::INFO).unwrap(),
-            DrawSource::Elements(executor.page(handle.page).unwrap(), handle),
+            DrawSource::Elements(executor.page(location.page).unwrap(), location),
             &self.view,
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());

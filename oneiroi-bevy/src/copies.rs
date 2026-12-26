@@ -10,7 +10,7 @@ use oneiroi::{
     gpu::{DrawSource, JoinedValues, images::ImageId, wgpu},
     material::BAKED_ORDER,
     shaders::Place,
-    store::Handle,
+    store::Location,
 };
 
 use crate::{
@@ -66,7 +66,7 @@ pub struct Part {
     /// And its images.
     pub images: Vec<ImageOf>,
     /// Where the values are, in the words.
-    table: Handle,
+    table: Location,
 }
 
 const PLACE_WORDS: usize = size_of::<Place>() / 4;
@@ -173,14 +173,14 @@ impl Copies {
                     images: own_of(&shown, at, |_, material, all| {
                         all.extend(images_of(material, baked));
                     }),
-                    table: Handle::default(),
+                    table: Location::default(),
                 }));
             }
         }
         for part in self.groups.iter_mut().flat_map(|group| &mut group.parts) {
             let offset = self.words.len();
             part.values.write(&mut self.words);
-            part.table = Handle {
+            part.table = Location {
                 page: 0,
                 offset: offset as u32,
                 len: (self.words.len() - offset) as u32,
@@ -205,7 +205,7 @@ impl Copies {
         looks: &'a [u32],
         images: &'a [ImageId],
     ) -> Option<DrawSource<'a>> {
-        let places = Handle {
+        let places = Location {
             page: 0,
             offset: ((group.of.start + run.start) * PLACE_WORDS) as u32,
             len: (run.len() * PLACE_WORDS) as u32,

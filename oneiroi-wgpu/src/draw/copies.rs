@@ -2,7 +2,7 @@
 
 use oneiroi_core::{
     node::{PatchDetail, ShapeQuad},
-    store::{Handle, MOST_BOUND_WORDS},
+    store::{Location, MOST_BOUND_WORDS},
     types::{CopyRow, DataType},
 };
 use oneiroi_shaders::{
@@ -28,7 +28,7 @@ use super::{
 /// [`Copies::MOST`], which any device can bind.
 #[derive(Debug, Clone, Copy)]
 pub struct Copies<'a> {
-    pub rows: (&'a wgpu::Buffer, Handle),
+    pub rows: (&'a wgpu::Buffer, Location),
     /// How many of them are places of a block, which the rows behind them are, see
     /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places). 0 if each is a
     /// copy of its own.
@@ -69,10 +69,10 @@ pub struct Places<'a> {
     /// What the next two are in.
     pub table: &'a wgpu::Buffer,
     /// A [`Place`](oneiroi_shaders::Place) for each.
-    pub places: Handle,
+    pub places: Location,
     /// A [`PlacedValue`](oneiroi_shaders::PlacedValue) for each value, and behind all of them the words of
     /// `elements` each of their groups starts and ends at.
-    pub values: Handle,
+    pub values: Location,
     /// How many values there are.
     pub count: u32,
     /// A sphere around each group, see [`CopiedShape::spheres`].
@@ -140,8 +140,8 @@ impl OwnLooks<'_> {
 /// groups, each in the buffer of its page, and what is known of it.
 #[derive(Debug, Clone, Copy)]
 pub struct CopiedShape<'a> {
-    pub elements: (&'a wgpu::Buffer, Handle),
-    pub groups: (&'a wgpu::Buffer, Handle),
+    pub elements: (&'a wgpu::Buffer, Location),
+    pub groups: (&'a wgpu::Buffer, Location),
     /// A sphere around each group: center and radius, a negative radius
     /// for a group without anything in it.
     pub spheres: &'a [[f32; 4]],

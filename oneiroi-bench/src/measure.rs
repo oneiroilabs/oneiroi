@@ -9,7 +9,7 @@ use oneiroi_core::{
     engine::{CpuExecutor, Engine, Executor, Instance},
     tasks::{Inline, RayonPool, TaskPool},
 };
-use oneiroi_wgpu::{GpuExecutor, GpuStats, Placing};
+use oneiroi_wgpu::{GpuExecutor, GpuStats, ProcessorChoice};
 use serde::{Deserialize, Serialize};
 
 use crate::scenario::{Params, Scenario, Size};
@@ -446,16 +446,16 @@ pub fn measure_cpu(
 }
 
 /// [`measure`] on `device`, with its work where
-/// `placing` says.
+/// `processor_choice` says.
 pub fn measure_gpu(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     scenario: &Scenario,
     size: Size,
     settings: Settings,
-    placing: Placing,
+    processor_choice: ProcessorChoice,
 ) -> Measurement {
     let mut executor = GpuExecutor::new(device.clone(), queue.clone());
-    executor.set_placing(placing);
+    executor.set_processor_choice(processor_choice);
     measure(Engine::new(executor), scenario, size, settings)
 }

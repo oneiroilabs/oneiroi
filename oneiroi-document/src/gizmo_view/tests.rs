@@ -135,13 +135,13 @@ impl Hand {
     }
 
     /// A point on the handle of `shape` for the axis `axis`.
-    fn middle_of(&self, shape: Shape, axis: usize) -> Vec2 {
+    fn middle_of(&self, shape: HandleShape, axis: usize) -> Vec2 {
         let gizmo = self.document.gizmo(self.node).unwrap();
         let mut like = gizmo.handles.iter().filter(|handle| handle.shape == shape);
         let mut seen = Vec::new();
         outline(&lens(), like.nth(axis).unwrap(), &mut seen);
         match shape {
-            Shape::Patch => seen.iter().sum::<Vec2>() / 4.0,
+            HandleShape::Patch => seen.iter().sum::<Vec2>() / 4.0,
             _ => (seen[seen.len() / 2] + seen[(seen.len() - 1) / 2]) * 0.5,
         }
     }
@@ -176,7 +176,7 @@ fn a_handle_keeps_under_the_cursor_and_edits_once_a_frame() {
 fn arrows_and_patches_move_along_what_they_show() {
     for axis in 0..3 {
         let mut hand = Hand::new();
-        let from = hand.middle_of(Shape::Arrow, axis);
+        let from = hand.middle_of(HandleShape::Arrow, axis);
         hand.press(from);
         hand.drag(from + Vec2::new(60.0, 50.0));
         let at = hand.numbers("translate");
@@ -185,7 +185,7 @@ fn arrows_and_patches_move_along_what_they_show() {
         }
 
         let mut hand = Hand::new();
-        let from = hand.middle_of(Shape::Patch, axis);
+        let from = hand.middle_of(HandleShape::Patch, axis);
         hand.press(from);
         hand.drag(from + Vec2::new(60.0, 50.0));
         let at = hand.numbers("translate");
@@ -226,7 +226,7 @@ fn control_snaps_to_round_numbers() {
     }
 
     let mut hand = Hand::new();
-    let ring = hand.middle_of(Shape::Ring, 1);
+    let ring = hand.middle_of(HandleShape::Ring, 1);
     hand.press(ring);
     hand.hold(CONTROL);
     hand.drag(ring + Vec2::new(40.0, 0.0));
@@ -244,7 +244,7 @@ fn a_ring_turns_with_the_cursor() {
         let mut hand = Hand::new();
         let direction = [Vec3::X, Vec3::Y, Vec3::Z][axis];
         let facing = lens().towards(center).dot(direction).abs();
-        let from = hand.middle_of(Shape::Ring, axis);
+        let from = hand.middle_of(HandleShape::Ring, axis);
         hand.press(from);
         let near = nearest(direction, lens().towards(center)) * RING * lens().pixel(center);
         let turned = |degrees: f32| {
@@ -310,7 +310,7 @@ impl Hand {
     }
 
     /// The middle of what of the handles around the selected points has `shape`.
-    fn around(&self, shape: Shape, axis: usize) -> Vec2 {
+    fn around(&self, shape: HandleShape, axis: usize) -> Vec2 {
         let view = GizmoView {
             document: &self.document,
             node: self.node,
@@ -377,7 +377,7 @@ fn selected_points_are_dragged_together() {
     assert_eq!(hand.state.selected, [0, 2]);
 
     // Those around them move them along an axis, by round numbers.
-    let from = hand.around(Shape::Arrow, 1);
+    let from = hand.around(HandleShape::Arrow, 1);
     hand.press(from);
     hand.hold(CONTROL);
     hand.drag(from + Vec2::new(0.0, -70.0));
@@ -393,7 +393,7 @@ fn selected_points_are_turned_and_scaled_around_their_middle() {
     hand.hold(SHIFT);
     hand.click(hand.seen(3));
     hand.hold(CONTROL);
-    let ring = hand.around(Shape::Ring, 1);
+    let ring = hand.around(HandleShape::Ring, 1);
     hand.press(ring);
     hand.drag(ring + Vec2::new(40.0, 0.0));
     // They were at 0 and 2, so they keep 1 away from 1.
@@ -436,7 +436,7 @@ fn steps_are_round_numbers_large_enough_to_hit() {
 #[test]
 fn what_is_dragged_is_marked_alone() {
     let mut hand = Hand::new();
-    let from = hand.middle_of(Shape::Arrow, 0);
+    let from = hand.middle_of(HandleShape::Arrow, 0);
     let axes = |marks: &[Mark]| {
         let of = |tint: Tint| matches!(tint, Tint::Axis(_));
         marks.iter().filter(|mark| of(mark.tint)).count()

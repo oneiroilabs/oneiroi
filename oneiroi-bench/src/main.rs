@@ -9,7 +9,7 @@ use oneiroi_bench::{
     report::{self, Entry, Results},
     scenario::SCENARIOS,
 };
-use oneiroi_wgpu::Placing;
+use oneiroi_wgpu::ProcessorChoice;
 
 const USAGE: &str = "\
 Measures how long edits take on the CPU and on the GPU.
@@ -31,7 +31,7 @@ struct Options {
     accept: bool,
     only: Vec<String>,
     backends: Vec<Backend>,
-    placing: Placing,
+    processor_choice: ProcessorChoice,
 }
 
 fn options() -> Options {
@@ -40,7 +40,7 @@ fn options() -> Options {
         accept: false,
         only: Vec::new(),
         backends: Backend::ALL.to_vec(),
-        placing: Placing::Cheapest,
+        processor_choice: ProcessorChoice::Cheapest,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -62,7 +62,7 @@ fn options() -> Options {
                     })
                     .collect();
             }
-            "--all-on-device" => options.placing = Placing::Device,
+            "--all-on-device" => options.processor_choice = ProcessorChoice::Device,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -136,9 +136,14 @@ fn main() {
                     Backend::Cpu1 => measure_cpu(scenario, size, settings, Some(1)),
                     Backend::Cpu => measure_cpu(scenario, size, settings, None),
                     Backend::Gpu => match &device {
-                        Some((device, queue, _)) => {
-                            measure_gpu(device, queue, scenario, size, settings, options.placing)
-                        }
+                        Some((device, queue, _)) => measure_gpu(
+                            device,
+                            queue,
+                            scenario,
+                            size,
+                            settings,
+                            options.processor_choice,
+                        ),
                         None => continue,
                     },
                 };

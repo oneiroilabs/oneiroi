@@ -215,7 +215,7 @@ impl<D: Distributable> DataType for Distributed<D> {
         Field::nested("source", D::INFO),
         Field::nested("recipe", Recipe::INFO),
     ]);
-    const PARTS: bool = D::PARTS;
+    const COMPOSITE: bool = D::COMPOSITE;
 }
 
 /// A hash which scatters neighbouring numbers far apart (PCG). The same as

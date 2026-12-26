@@ -120,11 +120,11 @@ fn ready(
     summaries: &mut Summaries,
 ) -> Option<Ready> {
     let place = |key: ContentKey| {
-        let handle = store.get(key)?;
-        match handle.len {
+        let location = store.get(key)?;
+        match location.len {
             // What is empty may be in no page.
             0 => Some((0, 0)),
-            len => Some((executor.place(&handle)?, len)),
+            len => Some((executor.place(&location)?, len)),
         }
     };
     let words = |key: ContentKey| store.read::<u32>(key);

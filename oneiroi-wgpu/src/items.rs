@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use oneiroi_core::{
     node::{Drawable, NodeRegistry},
-    store::{ContentKey, Handle, MOST_BOUND_WORDS, Store},
+    store::{ContentKey, Location, MOST_BOUND_WORDS, Store},
     types::{CopyRow, CopyTotal, DataType},
 };
 pub use oneiroi_shaders::items::{DrawItem, DrawItems, ItemMaterial, ShapeSummary, slices_of};
@@ -36,7 +36,7 @@ pub struct Placed {
     pub slices: Vec<u32>,
     /// Of the first slice.
     key: ContentKey,
-    elements: (wgpu::Buffer, Handle),
+    elements: (wgpu::Buffer, Location),
     /// Of copies which are places of a block.
     /// See [`Copies::places`] and [`Copies::outer`].
     places: u32,
@@ -48,8 +48,8 @@ pub struct Placed {
 /// The shape copies refer to, see [`CopiedShape`].
 #[derive(Clone)]
 struct PlacedShape {
-    elements: (wgpu::Buffer, Handle),
-    groups: (wgpu::Buffer, Handle),
+    elements: (wgpu::Buffer, Location),
+    groups: (wgpu::Buffer, Location),
     summary: Arc<ShapeSummary>,
 }
 
@@ -79,9 +79,9 @@ impl Placed {
     ) -> Option<Self> {
         let first = slices.first()?;
         // Rows can be drawn from a page of any size, see [`Placed::parts`].
-        let handle = store.get(first.key)?;
+        let location = store.get(first.key)?;
         let page = match first.shape {
-            Some(_) => gpu.page(handle.page)?.clone(),
+            Some(_) => gpu.page(location.page)?.clone(),
             None => placed(store, gpu, first.key)?.0,
         };
         let last = store.get(slices[slices.len() - 1].key)?;
@@ -93,7 +93,7 @@ impl Placed {
             None => (0, 0),
         };
         // All of it is bound at once, only plain rows are drawn in parts of what is bound.
-        if places > 0 && handle.len > MOST_BOUND_WORDS {
+        if places > 0 && location.len > MOST_BOUND_WORDS {
             return None;
         }
         let shape = match first.shape {
@@ -111,7 +111,7 @@ impl Placed {
         };
         let start = |slice: &DrawItem| {
             let at = store.get(slice.key)?.offset;
-            Some((at - handle.offset) / slice.drawable.ty.words)
+            Some((at - location.offset) / slice.drawable.ty.words)
         };
         Some(Self {
             drawable: first.drawable,
@@ -119,9 +119,9 @@ impl Placed {
             slices: slices.iter().map(start).collect::<Option<_>>()?,
             elements: (
                 page,
-                Handle {
-                    len: last.offset + last.len - handle.offset,
-                    ..handle
+                Location {
+                    len: last.offset + last.len - location.offset,
+                    ..location
                 },
             ),
             places,
@@ -164,23 +164,23 @@ impl Placed {
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view)
     /// takes.
     pub fn source(&self) -> DrawSource<'_> {
-        let (page, handle) = &self.elements;
+        let (page, location) = &self.elements;
         let Some(shape) = &self.shape else {
-            return DrawSource::Elements(page, *handle);
+            return DrawSource::Elements(page, *location);
         };
         let known_by = shape.summary.key;
         let shape = shape.copied();
         match &self.source {
             Some(source) => DrawSource::Scattered(Scattered {
                 source,
-                elements: (page, *handle),
+                elements: (page, *location),
                 shape,
                 budget: SCATTER_BUDGET,
                 fade: SCATTER_FADE,
                 min_pixels: MIN_PIXELS,
             }),
             None => DrawSource::Copies(Copies {
-                rows: (page, *handle),
+                rows: (page, *location),
                 places: self.places,
                 outer: self.outer,
                 shape,
@@ -198,9 +198,9 @@ pub struct PlaceableValue {
     /// How it is drawn there, see [`Drawable::placed`].
     pub drawable: Drawable,
     /// Those of its shape if it is copies.
-    elements: (wgpu::Buffer, Handle),
+    elements: (wgpu::Buffer, Location),
     /// Of the copies it is made of, if it is.
-    rows: Option<(wgpu::Buffer, Handle)>,
+    rows: Option<(wgpu::Buffer, Location)>,
     summary: Arc<ShapeSummary>,
 }
 
@@ -350,8 +350,8 @@ impl JoinedValues {
     pub fn source<'a>(
         &'a self,
         table: &'a wgpu::Buffer,
-        places: Handle,
-        values: Handle,
+        places: Location,
+        values: Location,
         looks: &'a [u32],
         images: &'a [ImageId],
     ) -> DrawSource<'a> {
@@ -383,12 +383,12 @@ pub fn constants_of(
     store: &Store,
     gpu: &GpuExecutor,
     material: &ItemMaterial,
-) -> Option<Vec<(wgpu::Buffer, Handle)>> {
+) -> Option<Vec<(wgpu::Buffer, Location)>> {
     let constants = material.constants.iter();
     constants.map(|&key| placed(store, gpu, key)).collect()
 }
 
-fn placed(store: &Store, gpu: &GpuExecutor, key: ContentKey) -> Option<(wgpu::Buffer, Handle)> {
-    let handle = store.get(key)?;
-    Some((gpu.whole_page(handle.page)?.clone(), handle))
+fn placed(store: &Store, gpu: &GpuExecutor, key: ContentKey) -> Option<(wgpu::Buffer, Location)> {
+    let location = store.get(key)?;
+    Some((gpu.whole_page(location.page)?.clone(), location))
 }

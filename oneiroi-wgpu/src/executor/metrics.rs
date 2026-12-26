@@ -16,7 +16,7 @@ pub(super) const TIMED_PASSES: u32 = 512;
 pub(super) struct PassOf {
     /// The run, see [`GpuExecutor::run`].
     run: u32,
-    /// The level of that run, `None` for joins between batches.
+    /// The level of that run, `None` for joins between work lists.
     level: Option<u32>,
 }
 
@@ -157,7 +157,7 @@ impl GpuExecutor {
 }
 
 impl LevelTimes {
-    /// A pass begins, for a level or, between batches, for none.
+    /// A pass begins, for a level or, between work lists, for none.
     fn began(&mut self, of: PassOf) {
         if self.run != of.run {
             self.run = of.run;
@@ -271,7 +271,7 @@ mod test {
 
     #[test]
     fn what_arrives_late_finds_only_its_own_run() {
-        // Timestamps of the run before and of joins between batches, which
+        // Timestamps of the run before and of joins between work lists, which
         // arrive after this run began, change none of its levels.
         let mut times = times(3, &[Some(0)]);
         for level in [None, Some(0)] {

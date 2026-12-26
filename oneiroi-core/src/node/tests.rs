@@ -66,8 +66,8 @@ fn a_choice_starts_at_the_first_and_ends_at_the_last() {
     let mut store = Store::new();
     for (value, picked) in [(0, 0), (2, 2), (7, 2)] {
         let key = crate::store::ContentKey::of_data(&u32::INFO, &[value]);
-        let handles = [store.insert(key, &[value])];
-        let inputs = Inputs::new(&store, &PICK, &handles);
+        let locations = [store.insert(key, &[value])];
+        let inputs = Inputs::new(&store, &PICK, &locations);
         assert_eq!(inputs.choice(0), picked);
     }
     NodeRegistry::new().register(&PICK);
