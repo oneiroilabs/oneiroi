@@ -53,8 +53,8 @@ and in what artists read.
 | Lowering | Turning a graph into a program: types are chosen, conversions put in |
 | Program | A lowered graph, ready to run |
 | Instance | One use of a program, with parameter values of its own |
-| Constant part | What of a program depends on no parameter |
-| Fold | Run the constant part once, and put constants in its place |
+| Constants | What of a program depends on no parameter |
+| Fold | Work out the constants of a program once, and keep only the results |
 | Kernel | The code which does the work of a node, for the CPU or the GPU |
 | Stage | A result in between of a kernel, made by a pass of its own |
 | Call | One run of a kernel, with its inputs |
@@ -128,7 +128,6 @@ and in what artists read.
 |---|---|
 | Material | How a surface looks at every pixel |
 | Value per pixel | A number or vector which only exists in the shader of a material |
-| Constant | A value a material reads, the same for all pixels |
 | Rest position | Where a point was on its shape when the material was set |
 | Part | Which face or cap of its shape a pixel is on |
 | Bake | Draw a material into images once, to read those afterwards |
