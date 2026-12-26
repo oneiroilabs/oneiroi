@@ -3,7 +3,7 @@
 use std::f32::consts::{PI, TAU};
 
 use glam::{Vec2, Vec3, Vec3Swizzles};
-use oneiroi_nodes::meta::gizmo::{Constraint, Handle, Shape};
+use oneiroi_nodes::meta::gizmo::{Constraint, Handle, HandleShape};
 
 use super::track::nearest;
 use crate::Lens;
@@ -34,8 +34,8 @@ pub(super) fn outline(lens: &Lens, handle: &Handle, seen: &mut Vec<Vec2>) {
         Constraint::Free | Constraint::Grow { .. } => lens.forward(),
     };
     match handle.shape {
-        Shape::Dot => seen.push(middle),
-        Shape::Arrow => {
+        HandleShape::Dot => seen.push(middle),
+        HandleShape::Arrow => {
             for far in ARROW {
                 push(at + along * far * pixel);
             }
@@ -44,7 +44,7 @@ pub(super) fn outline(lens: &Lens, handle: &Handle, seen: &mut Vec<Vec2>) {
                 seen.clear();
             }
         }
-        Shape::Patch => {
+        HandleShape::Patch => {
             if lens.towards(at).dot(along).abs() < 0.2 {
                 return;
             }
@@ -55,7 +55,7 @@ pub(super) fn outline(lens: &Lens, handle: &Handle, seen: &mut Vec<Vec2>) {
                 push(at + u * a + v * b);
             }
         }
-        Shape::Ring => {
+        HandleShape::Ring => {
             // Only the half in front, unless all of it is.
             let view = lens.towards(at);
             let near = nearest(along, view);
@@ -70,7 +70,7 @@ pub(super) fn outline(lens: &Lens, handle: &Handle, seen: &mut Vec<Vec2>) {
                 push(at + (near * cos + side * sin) * RING * pixel);
             }
         }
-        Shape::Rim => seen.extend((0..=64).map(|step| {
+        HandleShape::Rim => seen.extend((0..=64).map(|step| {
             let angle = step as f32 / 64.0 * TAU;
             middle + Vec2::from_angle(angle) * RIM
         })),

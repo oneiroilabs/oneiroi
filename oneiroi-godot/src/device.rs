@@ -16,10 +16,10 @@ use godot::{
 use oneiroi::{
     background::Background,
     cost::Prices,
-    device::{self, Device, GpuStats, LevelStats, Limits, Placing, Plan, Ready},
+    device::{self, Device, GpuStats, LevelStats, Limits, Plan, ProcessorChoice, Ready},
     engine::{Executor, GatherRange, Metrics, Work},
     node::NodeDef,
-    store::{ContentKey, Handle, Store},
+    store::{ContentKey, Location, Store},
     tasks::TaskPool,
     wgsl::ShaderError,
 };
@@ -99,8 +99,8 @@ impl GodotExecutor {
     }
 
     /// Where work runs which both sides can do.
-    pub fn set_placing(&mut self, placing: Placing) {
-        self.plan.set_placing(placing);
+    pub fn set_processor_choice(&mut self, processor_choice: ProcessorChoice) {
+        self.plan.set_processor_choice(processor_choice);
     }
 
     /// How long work takes on this machine, to find where it is done sooner.
@@ -157,8 +157,8 @@ impl GodotExecutor {
     }
 
     /// The word of the arena a value starts at.
-    pub fn place(&self, handle: &Handle) -> Option<u32> {
-        Some(self.arena.start(handle.page)? + handle.offset)
+    pub fn place(&self, location: &Location) -> Option<u32> {
+        Some(self.arena.start(location.page)? + location.offset)
     }
 }
 
@@ -194,8 +194,8 @@ impl Device for GodotExecutor {
         })
     }
 
-    fn reachable(&self, handle: &Handle) -> bool {
-        self.arena.reachable(handle.page)
+    fn reachable(&self, location: &Location) -> bool {
+        self.arena.reachable(location.page)
     }
 
     fn records(&self) -> bool {

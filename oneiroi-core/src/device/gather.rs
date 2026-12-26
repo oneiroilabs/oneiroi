@@ -2,7 +2,7 @@
 
 use crate::{
     compute::{CALL_WINDOW, GATHER_CALL_WORDS},
-    cost::{Batch, Place},
+    cost::{Batch, Processor},
     engine::GatherRange,
     store::{ContentKey, Store},
 };
@@ -17,11 +17,11 @@ pub fn gather(
     ranges: &[GatherRange],
     output: ContentKey,
 ) {
-    let handles: Vec<_> = ranges
+    let locations: Vec<_> = ranges
         .iter()
         .filter_map(|range| Some((range, store.get(range.key)?)))
         .collect();
-    let len: u32 = handles.iter().map(|(range, _)| range.len).sum();
+    let len: u32 = locations.iter().map(|(range, _)| range.len).sum();
     if len == 0 {
         store.insert(output, &[]);
         return;
@@ -38,19 +38,21 @@ pub fn gather(
     let on_cpu = device
         .plan()
         .cpu_may(store, ranges.iter().map(|range| range.key))
-        && device.plan().prices.place(&work) == Place::Cpu;
+        && device.plan().prices.processor(&work) == Processor::Cpu;
     let target = (!on_cpu).then(|| store.reserve(output, len));
     // Values the CPU made are only in the store so far.
     device.upload(store);
 
     let reachable = target.is_some_and(|target| device.reachable(&target))
-        && handles.iter().all(|(_, handle)| device.reachable(handle));
+        && locations
+            .iter()
+            .all(|(_, location)| device.reachable(location));
     if !reachable {
         let keys: Vec<_> = ranges.iter().map(|range| range.key).collect();
         device.bring_back(store, &keys);
         let mut words = Vec::with_capacity(len as usize);
-        for (range, handle) in &handles {
-            let from = &store.words(*handle)[range.start as usize..][..range.len as usize];
+        for (range, location) in &locations {
+            let from = &store.words(*location)[range.start as usize..][..range.len as usize];
             words.extend(from.iter().map(|word| range.rebase(*word)));
         }
         store.insert(output, &words);
@@ -63,13 +65,13 @@ pub fn gather(
     let mut calls = Vec::new();
     let target = target.expect("reachable only with a place");
     let mut offset = target.offset;
-    for (range, handle) in handles.iter().filter(|(range, _)| range.len > 0) {
+    for (range, location) in locations.iter().filter(|(range, _)| range.len > 0) {
         let mut start = 0;
         while start < range.len {
             let len = (range.len - start).min(longest);
             calls.push([
-                handle.page,
-                handle.offset + range.start + start,
+                location.page,
+                location.offset + range.start + start,
                 len,
                 target.page,
                 offset,
@@ -104,7 +106,7 @@ pub fn gather(
             continue;
         }
         level.dispatches.push(Dispatch {
-            step: 0,
+            round: 0,
             runs: Runs::Gather,
             calls: start..end,
             groups,

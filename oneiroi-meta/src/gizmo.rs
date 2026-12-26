@@ -35,7 +35,7 @@ pub enum Constraint {
 /// however far away they are.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shape {
+pub enum HandleShape {
     /// A point where the handle is.
     Dot,
     /// An arrow from there along the axis it moves along.
@@ -57,7 +57,7 @@ pub struct Handle {
     /// Which element of that input it stands for.
     pub element: usize,
     pub constraint: Constraint,
-    pub shape: Shape,
+    pub shape: HandleShape,
 }
 
 /// What a handle is dragged to.

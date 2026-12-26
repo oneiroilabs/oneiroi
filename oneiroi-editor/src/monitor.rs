@@ -255,12 +255,12 @@ pub fn levels_line(levels: &[LevelStats]) -> String {
     if levels.is_empty() {
         return "levels -".into();
     }
-    let batches = levels.last().map_or(0, |level| level.batch + 1);
+    let lists = levels.last().map_or(0, |level| level.work_list + 1);
     let cpu: Duration = levels.iter().map(|level| level.cpu).sum();
     let downloads: u32 = levels.iter().map(|level| level.downloads).sum();
     let mut line = format!("levels {}", levels.len());
-    if batches > 1 {
-        line += &format!(" in {batches} batches");
+    if lists > 1 {
+        line += &format!(" in {lists} work lists");
     }
     line += &format!("  cpu {:.2} ms", ms(cpu));
     if downloads > 0 {
@@ -410,7 +410,7 @@ const LEVEL_TIMES: f32 = 10.0;
 const MOST_LEVELS: usize = 64;
 /// How wide a level is drawn at most.
 const LEVEL: f32 = 10.0;
-/// The space between the levels of two batches, where joins ran.
+/// The space between the levels of two work lists, where joins ran.
 const JOIN: f32 = 4.0;
 /// How wide a frame is in the graph of frame times.
 const BAR: f32 = 2.0;
@@ -547,8 +547,8 @@ impl<Message> canvas::Program<Message> for Monitor {
             ..Text::default()
         });
         let floor = top + LINE + LEVELS;
-        let batches = levels.last().map_or(0, |level| level.batch) as f32;
-        let width = ((WIDTH - PAD - batches * JOIN) / levels.len().max(1) as f32).min(LEVEL);
+        let lists = levels.last().map_or(0, |level| level.work_list) as f32;
+        let width = ((WIDTH - PAD - lists * JOIN) / levels.len().max(1) as f32).min(LEVEL);
         let longest = levels
             .iter()
             .map(|level| level.nodes)
@@ -562,7 +562,7 @@ impl<Message> canvas::Program<Message> for Monitor {
             canvas::path::Builder::new(),
         ];
         for (i, level) in levels.iter().enumerate() {
-            let x = left + i as f32 * width + level.batch as f32 * JOIN;
+            let x = left + i as f32 * width + level.work_list as f32 * JOIN;
             let gpu = level.on_gpu as f32 * scale;
             let cpu = (level.nodes - level.on_gpu) as f32 * scale;
             let size = |h: f32| Size::new((width - 1.0).max(1.0), h);
@@ -592,7 +592,7 @@ impl<Message> canvas::Program<Message> for Monitor {
                 if took.is_zero() {
                     continue;
                 }
-                let x = left + i as f32 * width + level.batch as f32 * JOIN;
+                let x = left + i as f32 * width + level.work_list as f32 * JOIN;
                 let h = (ms(took) * scale).max(1.0);
                 times.rectangle(
                     Point::new(x, floor - h),
@@ -824,8 +824,8 @@ mod test {
     #[test]
     fn the_levels_line_sums_up_the_run() {
         assert_eq!(levels_line(&[]), "levels -");
-        let level = |batch, downloads| LevelStats {
-            batch,
+        let level = |work_list, downloads| LevelStats {
+            work_list,
             nodes: 3,
             on_gpu: 2,
             dispatches: 2,
@@ -834,10 +834,10 @@ mod test {
             gpu: None,
         };
         assert_eq!(levels_line(&[level(0, 0)]), "levels 1  cpu 0.12 ms");
-        // Two batches, a join between them, and a value brought back.
+        // Two work lists, a join between them, and a value brought back.
         assert_eq!(
             levels_line(&[level(0, 0), level(0, 0), level(1, 1)]),
-            "levels 3 in 2 batches  cpu 0.38 ms  1 read back"
+            "levels 3 in 2 work lists  cpu 0.38 ms  1 read back"
         );
     }
 

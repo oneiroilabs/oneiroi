@@ -118,7 +118,7 @@ impl Bakes {
 
     /// Where the constant the shader of a baked `material` reads is, if it reads
     /// one.
-    pub fn constant(&self, material: &DrawnMaterial) -> Option<(wgpu::Buffer, store::Handle)> {
+    pub fn constant(&self, material: &DrawnMaterial) -> Option<(wgpu::Buffer, store::Location)> {
         let bake = material.bake.as_ref()?;
         match bake.plan.domain {
             BakeDomain::SurfaceUv => None,
@@ -205,7 +205,7 @@ impl Bakes {
         struct Todo<'a> {
             key: u64,
             of: (&'a Drawn, &'a DrawnMaterial),
-            constants: Vec<(&'a wgpu::Buffer, store::Handle)>,
+            constants: Vec<(&'a wgpu::Buffer, store::Location)>,
             images: Vec<ImageId>,
             from: Vec<u64>,
         }

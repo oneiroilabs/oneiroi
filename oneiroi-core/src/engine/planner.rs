@@ -21,7 +21,7 @@ pub(super) struct Scope<'a> {
     /// The calling scope and the slots it passes as arguments.
     pub(super) caller: Option<(&'a Scope<'a>, &'a [SlotId])>,
     /// For an instance: whether each slot depends on a parameter, once its
-    /// constant part is pinned. The constant slots are there then, and are
+    /// constants are pinned. The constant slots are there then, and are
     /// not even looked up.
     pub(super) constant: Option<&'a [bool]>,
     /// For an instance: the parameters which follow an output of another.

@@ -15,7 +15,7 @@ use oneiroi_core::{
     background::Background,
     cost::Prices,
     material::{BakeImage, BakePlan},
-    store::Handle,
+    store::Location,
 };
 use oneiroi_shaders::{
     IMAGE_SLOTS_BINDING, MATERIAL_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake,
@@ -49,7 +49,7 @@ pub struct BakeMaterial<'a> {
     pub structure: u64,
     pub plan: BakePlan,
     /// Where its constants are, in the order it reads them.
-    pub constants: &'a [(&'a wgpu::Buffer, Handle)],
+    pub constants: &'a [(&'a wgpu::Buffer, Location)],
     /// The images it reads, in the order it reads them.
     pub images: &'a [ImageId],
 }
@@ -187,16 +187,16 @@ impl Baker {
     /// the one constant a baked material of
     /// [`BakeDomain::Meters`](oneiroi_core::material::BakeDomain::Meters)
     /// reads, see [`baked_material`](oneiroi_core::material::baked_material).
-    pub fn period(&self, key: u64) -> Option<(wgpu::Buffer, Handle)> {
+    pub fn period(&self, key: u64) -> Option<(wgpu::Buffer, Location)> {
         let baked = self.baked.get(&key)?;
         baked.images.as_ref()?;
         let buffer = self.periods.buffer.clone()?;
-        let handle = Handle {
+        let location = Location {
             page: 0,
             offset: baked.period * (CONSTANT_BYTES / 4) as u32,
             len: 1,
         };
-        Some((buffer, handle))
+        Some((buffer, location))
     }
 
     /// The bytes the automatic bakes which have room take.
@@ -348,12 +348,12 @@ impl Baker {
                     buffer
                 }
             };
-            for (at, (page, handle)) in material.constants.iter().enumerate() {
-                let size = u64::from(handle.len.min(4)) * 4;
+            for (at, (page, location)) in material.constants.iter().enumerate() {
+                let size = u64::from(location.len.min(4)) * 4;
                 if size > 0 {
                     encoder.copy_buffer_to_buffer(
                         page,
-                        u64::from(handle.offset) * 4,
+                        u64::from(location.offset) * 4,
                         &constants,
                         at as u64 * CONSTANT_BYTES,
                         size,

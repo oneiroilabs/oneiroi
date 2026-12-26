@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use oneiroi_core::store::{ContentKey, Handle, Store};
+use oneiroi_core::store::{ContentKey, Location, Store};
 
 use super::GpuExecutor;
 
@@ -31,7 +31,7 @@ pub(super) fn fitting<T>(
 
 impl GpuExecutor {
     /// The buffer which mirrors a page of the store, to draw a value from the page
-    /// its handle names. Call [`GpuExecutor::sync`] first. `None` for a page larger
+    /// its location names. Call [`GpuExecutor::sync`] first. `None` for a page larger
     /// than any buffer of the device.
     pub fn page(&self, index: u32) -> Option<&wgpu::Buffer> {
         let page = self.pages.get(index as usize)?;
@@ -169,21 +169,24 @@ impl GpuExecutor {
             .filter(|key| !store.is_resident(**key))
             .filter_map(|key| Some((*key, store.get(*key)?)))
             .collect();
-        if remote.iter().all(|(_, handle)| handle.len == 0) {
+        if remote.iter().all(|(_, location)| location.len == 0) {
             return;
         }
 
         // What is to be read may not even be computed yet.
         self.hand_over();
-        let bytes = |(_, handle): &(ContentKey, Handle)| handle.len as u64 * 4;
+        let bytes = |(_, location): &(ContentKey, Location)| location.len as u64 * 4;
         for remote in fitting(&remote, self.limits.max_buffer_size, bytes) {
             self.read_back(store, remote);
         }
     }
 
     /// Waits for `remote`, which fit into one buffer together.
-    fn read_back(&mut self, store: &mut Store, remote: &[(ContentKey, Handle)]) {
-        let size: u64 = remote.iter().map(|(_, handle)| handle.len as u64 * 4).sum();
+    fn read_back(&mut self, store: &mut Store, remote: &[(ContentKey, Location)]) {
+        let size: u64 = remote
+            .iter()
+            .map(|(_, location)| location.len as u64 * 4)
+            .sum();
         if size == 0 {
             return;
         }
@@ -204,10 +207,16 @@ impl GpuExecutor {
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut offset = 0;
-        for (_, handle) in remote {
-            let bytes = handle.len as u64 * 4;
-            let page = &self.pages[handle.page as usize];
-            encoder.copy_buffer_to_buffer(page, handle.offset as u64 * 4, readback, offset, bytes);
+        for (_, location) in remote {
+            let bytes = location.len as u64 * 4;
+            let page = &self.pages[location.page as usize];
+            encoder.copy_buffer_to_buffer(
+                page,
+                location.offset as u64 * 4,
+                readback,
+                offset,
+                bytes,
+            );
             offset += bytes;
         }
         self.queue.submit([encoder.finish()]);
@@ -235,9 +244,9 @@ impl GpuExecutor {
             };
 
             let mut offset = 0;
-            for (key, handle) in remote {
-                store.fill(*key, &words[offset..offset + handle.len as usize]);
-                offset += handle.len as usize;
+            for (key, location) in remote {
+                store.fill(*key, &words[offset..offset + location.len as usize]);
+                offset += location.len as usize;
                 self.plan.stats.downloads += 1;
             }
         }

@@ -3,7 +3,7 @@
 use std::f32::consts::TAU;
 
 use glam::{Vec2, Vec3};
-use oneiroi_nodes::meta::gizmo::{Constraint, Guide, Handle, Shape};
+use oneiroi_nodes::meta::gizmo::{Constraint, Guide, Handle, HandleShape};
 
 use super::{GizmoState, GizmoView, Part, outline::outline, track::main_axis};
 use crate::{Host, Lens};
@@ -81,7 +81,7 @@ impl<H: Host> GizmoView<'_, H> {
         for (part, handle) in around.chain(handles) {
             let is_active = active == Some(part);
             // While one is dragged, the rest of what is around it is in the way.
-            if dragged.is_some() && !is_active && handle.shape != Shape::Dot {
+            if dragged.is_some() && !is_active && handle.shape != HandleShape::Dot {
                 continue;
             }
             outline(&self.lens, handle, &mut seen);
@@ -109,9 +109,9 @@ fn rectangle(min: Vec2, max: Vec2) -> Vec<Vec2> {
 /// The color of the axis `handle` is about, if it is about one.
 fn tint(handle: &Handle) -> Tint {
     match (handle.shape, handle.constraint) {
-        (Shape::Dot | Shape::Rim, _) => Tint::Plain,
+        (HandleShape::Dot | HandleShape::Rim, _) => Tint::Plain,
         // What was turned before does not change what it turns.
-        (Shape::Ring, Constraint::Turn { word, .. }) => Tint::Axis(word % 3),
+        (HandleShape::Ring, Constraint::Turn { word, .. }) => Tint::Axis(word % 3),
         (_, Constraint::Axis(axis) | Constraint::Plane(axis) | Constraint::Turn { axis, .. }) => {
             Tint::Axis(main_axis(Vec3::from_array(axis)).max_position())
         }
@@ -162,30 +162,37 @@ fn guide(marks: &mut Vec<Mark>, lens: &Lens, guide: &Guide) {
     }
 }
 
-fn mark(marks: &mut Vec<Mark>, shape: Shape, seen: &[Vec2], tint: Tint, active: bool) {
+fn mark(marks: &mut Vec<Mark>, shape: HandleShape, seen: &[Vec2], tint: Tint, active: bool) {
     let width = if active { 3.0 } else { 2.0 };
     match (shape, seen) {
-        (Shape::Dot, [at, ..]) => {
+        (HandleShape::Dot, [at, ..]) => {
             let half = if active { 5.0 } else { 4.0 };
             let square = |half: f32| rectangle(*at - half, *at + half);
             marks.push(Mark::area(square(half), Tint::Outline));
             marks.push(Mark::area(square(half - 1.0), tint));
         }
-        (Shape::Arrow, [from, to]) => {
+        (HandleShape::Arrow, [from, to]) => {
             let along = (*to - *from).normalize_or_zero();
             let base = *to - along * 10.0;
             let side = along.perp() * 5.0;
             marks.push(Mark::line(vec![*from, base], width, tint));
             marks.push(Mark::area(vec![*to, base + side, base - side], tint));
         }
-        (Shape::Patch, [_, _, _, _]) => {
+        (HandleShape::Patch, [_, _, _, _]) => {
             let alpha = if active { 0.9 } else { 0.5 };
             marks.push(Mark::area(seen.to_vec(), tint).faded(alpha));
         }
-        (Shape::Ring | Shape::Rim, [_, _, ..]) => {
+        (HandleShape::Ring | HandleShape::Rim, [_, _, ..]) => {
             marks.push(Mark::line(seen.to_vec(), width, tint));
         }
         // It is not seen.
-        (Shape::Dot | Shape::Arrow | Shape::Patch | Shape::Ring | Shape::Rim, _) => {}
+        (
+            HandleShape::Dot
+            | HandleShape::Arrow
+            | HandleShape::Patch
+            | HandleShape::Ring
+            | HandleShape::Rim,
+            _,
+        ) => {}
     }
 }

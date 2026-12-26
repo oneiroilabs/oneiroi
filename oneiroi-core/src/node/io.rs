@@ -2,7 +2,7 @@
 
 use crate::{
     node::{NodeDef, PortDecl, hidden_input, hidden_output, hidden_prototype, hidden_total},
-    store::{ContentKey, Handle, Store},
+    store::{ContentKey, Location, Store},
     tasks::{Inline, TaskPool},
     types::{CopyTable, CopyTotal, DataType},
 };
@@ -15,8 +15,8 @@ use crate::{
 /// No offsets at all means a single group of everything.
 pub struct Inputs<'a> {
     pub(crate) ports: &'static [PortDecl],
-    pub(crate) handles: &'a [Handle],
-    /// The words of every handle.
+    pub(crate) locations: &'a [Location],
+    /// The words of every location.
     pub(crate) words: Words<'a>,
     tasks: &'a dyn TaskPool,
 }
@@ -59,11 +59,11 @@ impl<'a> Words<'a> {
 }
 
 impl<'a> Inputs<'a> {
-    pub fn new(store: &'a Store, node: &NodeDef, handles: &'a [Handle]) -> Self {
+    pub fn new(store: &'a Store, node: &NodeDef, locations: &'a [Location]) -> Self {
         Self {
             ports: node.inputs,
-            handles,
-            words: Words::of(handles.iter().map(|handle| store.words(*handle))),
+            locations,
+            words: Words::of(locations.iter().map(|location| store.words(*location))),
             tasks: &Inline,
         }
     }
@@ -73,22 +73,22 @@ impl<'a> Inputs<'a> {
     ///
     /// # Safety
     ///
-    /// The values of `handles` must stay in the store, unchanged, for as
+    /// The values of `locations` must stay in the store, unchanged, for as
     /// long as the inputs live: see [`Store::words_unbound`].
     pub(crate) unsafe fn unbound(
         store: &Store,
         ports: &'static [PortDecl],
-        handles: &'a [Handle],
+        locations: &'a [Location],
         tasks: &'a dyn TaskPool,
     ) -> Self {
         Self {
             ports,
-            handles,
+            locations,
             tasks,
             words: Words::of(
-                handles
+                locations
                     .iter()
-                    .map(|handle| unsafe { store.words_unbound(*handle) }),
+                    .map(|location| unsafe { store.words_unbound(*location) }),
             ),
         }
     }
@@ -105,7 +105,7 @@ impl<'a> Inputs<'a> {
     /// How many elements an input has. Unlike [`Inputs::get`] this never
     /// looks at the values.
     pub fn len(&self, index: usize) -> usize {
-        (self.handles[index].len / self.ports[index].ty.words) as usize
+        (self.locations[index].len / self.ports[index].ty.words) as usize
     }
 
     pub fn get<T: DataType>(&self, index: usize) -> &'a [T] {
@@ -165,7 +165,7 @@ impl<'a> Inputs<'a> {
             .ty
             .prototype
             .expect("only copies have a shape");
-        (self.handles[hidden].len / prototype.words) as usize
+        (self.locations[hidden].len / prototype.words) as usize
     }
 
     /// The groups of the shape an input of copies refers to.
@@ -208,7 +208,7 @@ impl<'a> Inputs<'a> {
         let Some(hidden) = hidden_input(self.ports, index) else {
             return 1;
         };
-        match self.handles[hidden].len as usize {
+        match self.locations[hidden].len as usize {
             0 => 1,
             offsets => offsets - 1,
         }
@@ -253,13 +253,13 @@ impl<'a> Outputs<'a> {
                 .get(index)
                 .map_or("a hidden output", |port| port.name)
         );
-        let handle = self.store.reserve_output(self.keys[index], words as u32);
+        let location = self.store.reserve_output(self.keys[index], words as u32);
         self.written[index] = true;
         // SAFETY: the room is new and only this slice reaches it, since
         // every output is reserved once. Nothing is evicted or removed
         // while a kernel runs, and a kernel can not keep the slice past
         // its run, so it is gone before the output is committed.
-        unsafe { self.store.output_words(handle) }
+        unsafe { self.store.output_words(location) }
     }
 
     pub fn set<T: DataType>(&mut self, index: usize, values: &[T]) {

@@ -22,7 +22,7 @@ use crate::{
     cost::Prices,
     engine::{CpuExecutor, Metrics, Phases, Work},
     node::{GpuKernel, Inputs, NodeDef},
-    store::{ContentKey, Handle, KeyMap, Store},
+    store::{ContentKey, KeyMap, Location, Store},
     tasks::TaskPool,
 };
 
@@ -52,13 +52,13 @@ pub struct GpuStats {
 }
 
 /// What one level of the last run did, for monitors. A level is work
-/// which reads nothing else of its batch that has not run before it, and
-/// a batch is what runs between two joins. Kept while the executor
+/// which reads nothing else of its work list that has not run before it, and
+/// a work list is what runs between two joins. Kept while the executor
 /// measures at least [`Metrics::Cpu`], see [`Plan::set_metrics`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LevelStats {
-    /// Which batch of the run the level is in, from 0.
-    pub batch: u32,
+    /// Which work list of the run the level is in, from 0.
+    pub work_list: u32,
     /// How many nodes ran in the level.
     pub nodes: u32,
     /// How many of those ran on the GPU, the rest on the CPU.
@@ -82,8 +82,8 @@ pub struct LevelStats {
 /// Where a [`Device`] runs work both sides can do.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Placing {
-    /// Wherever it is done sooner, see [`Prices::place`]. Nothing is brought
+pub enum ProcessorChoice {
+    /// Wherever it is done sooner, see [`Prices::processor`]. Nothing is brought
     /// back for it, so work which reads what only the device has stays there.
     #[default]
     Cheapest,
@@ -129,11 +129,11 @@ impl Runs {
 }
 
 pub struct Dispatch {
-    /// Which step of the level it runs in. A stage of a kernel has to be
+    /// Which round of the level it runs in. A stage of a kernel has to be
     /// done before its next stage or its outputs read it, so stage `n`
-    /// runs in step `n`, and the outputs after the last stage. Kernels
+    /// runs in round `n`, and the outputs after the last stage. Kernels
     /// without stages run all in the first.
-    step: u32,
+    round: u32,
     pub runs: Runs,
     /// Where its calls are in [`Level::calls`].
     pub calls: Range<u32>,
@@ -144,7 +144,7 @@ pub struct Dispatch {
 /// known, so that everything which can run together does.
 #[derive(Default)]
 pub struct Level {
-    /// Step by step once all of the level is planned.
+    /// Round by round once all of the level is planned.
     dispatches: Vec<Dispatch>,
     /// The calls of every dispatch, one after the other.
     calls: Vec<u32>,
@@ -155,10 +155,10 @@ impl Level {
         self.dispatches.is_empty()
     }
 
-    /// The dispatches of each step, one step after the other: those of one
+    /// The dispatches of each round, one round after the other: those of one
     /// may run at the same time, and the next reads what they write.
-    pub fn steps(&self) -> impl Iterator<Item = &[Dispatch]> {
-        self.dispatches.chunk_by(|a, b| a.step == b.step)
+    pub fn rounds(&self) -> impl Iterator<Item = &[Dispatch]> {
+        self.dispatches.chunk_by(|a, b| a.round == b.round)
     }
 
     /// The words of the calls of all dispatches.
@@ -180,7 +180,7 @@ pub struct Plan {
     pub level: Level,
     /// For what does not run on the device.
     cpu: CpuExecutor,
-    placing: Placing,
+    processor_choice: ProcessorChoice,
     prices: Prices,
     pub stats: GpuStats,
     pub phases: Phases,
@@ -190,18 +190,18 @@ pub struct Plan {
     /// Counts the runs, so that timestamps which arrive late find their
     /// levels, or find that those are gone.
     run: u32,
-    /// The level whose steps are being recorded, `None` between levels.
+    /// The level whose rounds are being recorded, `None` between levels.
     timing_level: Option<u32>,
-    /// The batch the next work is in.
-    batch: u32,
+    /// The work list the next work is in.
+    work_list: u32,
     /// Whether work was planned since everything was handed over.
     running: bool,
 }
 
 impl Plan {
     /// Where work runs which both sides can do.
-    pub fn set_placing(&mut self, placing: Placing) {
-        self.placing = placing;
+    pub fn set_processor_choice(&mut self, processor_choice: ProcessorChoice) {
+        self.processor_choice = processor_choice;
     }
 
     /// How long work takes on this machine, to find where it is done sooner.
@@ -239,7 +239,7 @@ impl Plan {
     }
 
     /// Which run and which of its levels is being recorded, to remember for
-    /// timestamps. The level is `None` for joins between batches.
+    /// timestamps. The level is `None` for joins between work lists.
     pub fn recording(&self) -> (u32, Option<u32>) {
         (self.run, self.timing_level)
     }
@@ -262,9 +262,9 @@ impl Plan {
     /// Whether the CPU may take work which reads `inputs`: it has them
     /// all, so nothing is brought back for it.
     fn cpu_may(&self, store: &Store, mut inputs: impl Iterator<Item = ContentKey>) -> bool {
-        match self.placing {
-            Placing::Cheapest => inputs.all(|key| store.is_resident(key)),
-            Placing::Device => false,
+        match self.processor_choice {
+            ProcessorChoice::Cheapest => inputs.all(|key| store.is_resident(key)),
+            ProcessorChoice::Device => false,
         }
     }
 }
@@ -281,7 +281,7 @@ pub trait Device {
 
     /// Whether kernels can reach a value where it is. It may be in a page the
     /// device has no buffer for yet.
-    fn reachable(&self, handle: &Handle) -> bool;
+    fn reachable(&self, location: &Location) -> bool;
 
     /// Whether something was recorded already which will be handed over, so
     /// that more work costs no submit of its own.
@@ -294,12 +294,12 @@ pub trait Device {
     /// Brings values only the device has back, and waits for them.
     fn bring_back(&mut self, store: &mut Store, keys: &[ContentKey]);
 
-    /// Records what is in [`Plan::level`], see [`Level::steps`]. What is
+    /// Records what is in [`Plan::level`], see [`Level::rounds`]. What is
     /// recorded after it may read everything it writes.
     fn record(&mut self);
 }
 
-/// Runs a batch of work, what the device can take there and the rest on the
+/// Runs a work list, what the device can take there and the rest on the
 /// CPU. What is recorded is handed over by the backend, once the engine asks
 /// for it.
 pub fn execute(device: &mut impl Device, store: &mut Store, work: &[Work]) {
@@ -312,12 +312,12 @@ pub fn execute(device: &mut impl Device, store: &mut Store, work: &[Work]) {
     if !std::mem::replace(&mut plan.running, true) {
         plan.levels.clear();
         plan.run = plan.run.wrapping_add(1);
-        plan.batch = 0;
+        plan.work_list = 0;
     }
-    // The joins before this batch, which it may read, in a pass of
+    // The joins before this list, which it may read, in a pass of
     // their own.
     device.record();
-    // Work which reads nothing of this batch is level 0, work which reads from
+    // Work which reads nothing of this list is level 0, work which reads from
     // level 0 is level 1 and so on. Work of one level can run together.
     let mut produced: KeyMap<usize> = KeyMap::default();
     let mut levels: Vec<Vec<&Work>> = Vec::new();
@@ -358,9 +358,9 @@ pub fn execute(device: &mut impl Device, store: &mut Store, work: &[Work]) {
         for (node, items) in nodes {
             run_node(device, store, node, &items);
         }
-        // Stable, so that each step keeps the order they were asked for in.
+        // Stable, so that each round keeps the order they were asked for in.
         let planned = &mut device.plan_mut().level.dispatches;
-        planned.sort_by_key(|dispatch| dispatch.step);
+        planned.sort_by_key(|dispatch| dispatch.round);
         device.record();
         let plan = device.plan_mut();
         plan.timing_level = None;
@@ -369,7 +369,7 @@ pub fn execute(device: &mut impl Device, store: &mut Store, work: &[Work]) {
         };
         let ran = |after: usize, before: usize| (after - before) as u32;
         plan.levels.push(LevelStats {
-            batch: plan.batch,
+            work_list: plan.work_list,
             nodes: ran(plan.stats.gpu + plan.stats.cpu, before.gpu + before.cpu),
             on_gpu: ran(plan.stats.gpu, before.gpu),
             dispatches: ran(plan.stats.dispatches, before.dispatches),
@@ -378,7 +378,7 @@ pub fn execute(device: &mut impl Device, store: &mut Store, work: &[Work]) {
             gpu: None,
         });
     }
-    device.plan_mut().batch += 1;
+    device.plan_mut().work_list += 1;
     // Handed over once the engine is done, see `Executor::submit`: work
     // after a join goes to the device together with what came before.
 }

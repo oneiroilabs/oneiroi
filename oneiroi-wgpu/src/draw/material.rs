@@ -8,7 +8,7 @@ use oneiroi_core::{
     background::Background,
     material::{AlphaMode, Faces, Generated, MaterialSettings, reads_coordinates},
     node::{Drawable, Topology},
-    store::Handle,
+    store::Location,
 };
 use oneiroi_shaders::{
     IMAGE_SLOTS_BINDING, Images as Access, Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
@@ -65,7 +65,7 @@ pub struct ViewMaterial<'a> {
     /// at most four words. The shader reads them right there, when it
     /// draws: a constant which holds something else from one frame to the
     /// next needs nothing but to be there.
-    pub constants: &'a [(&'a wgpu::Buffer, Handle)],
+    pub constants: &'a [(&'a wgpu::Buffer, Location)],
     /// The images it reads, in the order of its
     /// [textures](oneiroi_core::material::Generated::textures), of
     /// [`DrawStage::images`]. [`ImageId::CHECKER`] stands in for one which
@@ -79,7 +79,7 @@ pub(super) struct UsedMaterial {
     /// See [`reads_coordinates`].
     reads_coordinates: bool,
     pub(super) settings: MaterialSettings,
-    pub(super) constants: Vec<(wgpu::Buffer, Handle)>,
+    pub(super) constants: Vec<(wgpu::Buffer, Location)>,
     pub(super) images: Vec<ImageId>,
 }
 
@@ -187,7 +187,7 @@ impl UsedMaterial {
             material
                 .constants
                 .iter()
-                .map(|(buffer, handle)| ((*buffer).clone(), *handle)),
+                .map(|(buffer, location)| ((*buffer).clone(), *location)),
         );
         self.images.clear();
         self.images.extend_from_slice(material.images);
@@ -219,7 +219,7 @@ impl UsedMaterial {
         table: &mut Vec<ConstantRef>,
     ) -> bool {
         let start = (table.len(), slots.len());
-        for (page, handle) in &self.constants {
+        for (page, location) in &self.constants {
             let at = match access {
                 Access::Bindless => all.index(page),
                 Access::Slots => match slots.iter().position(|of| of == page) {
@@ -236,7 +236,7 @@ impl UsedMaterial {
                 slots.truncate(start.1);
                 return false;
             };
-            table.push([at, handle.offset, 0, 0]);
+            table.push([at, location.offset, 0, 0]);
         }
         if access == Access::Bindless {
             table.extend(self.images.iter().map(|image| [image.index(), 0, 0, 0]));

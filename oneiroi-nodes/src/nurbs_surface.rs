@@ -42,7 +42,7 @@ impl DataType for NurbsPatch {
     const NAME: &'static str = "nurbs_patch";
     const WGSL: &'static str = "NurbsPatch";
     /// A surface is all of its patches.
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("u0", FieldType::Mat4),

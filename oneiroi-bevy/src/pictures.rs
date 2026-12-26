@@ -151,7 +151,7 @@ impl Studio {
         let gpu = oneiroi.engine.executor_mut().gpu_mut();
         let gpu = gpu.expect("there is a device");
         gpu.wait_for_pipelines();
-        gpu.set_placing(oneiroi::gpu::Placing::Device);
+        gpu.set_processor_choice(oneiroi::gpu::ProcessorChoice::Device);
         studio
     }
 

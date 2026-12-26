@@ -16,7 +16,7 @@ impl DataType for Part {
     const WGSL: &'static str = "f32";
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Value(FieldType::F32);
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
 }
 
 fn nothing(_: &Inputs<'_>, _: &mut Outputs) {}

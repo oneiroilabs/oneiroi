@@ -5,10 +5,10 @@ values a graph exposes as parameters can: the rest become constants of its
 program when it is lowered. Usually most of a graph is constant, and nothing
 of that is paid for again on an edit.
 
-## The constant part of a program
+## What of a program is constant
 
 The first time a program is planned, the engine finds what of it depends on
-no parameter. This is `Statics`, kept once per program:
+no parameter: its constants. They are `engine::constant::Constants`, kept once per program:
 - **the keys** of every slot which depends on no parameter, including whole
   calls with only constant arguments;
 - **for each parameter**, the operations which depend on it;
@@ -28,9 +28,9 @@ no parameter. This is `Statics`, kept once per program:
   (`Store::hold_all`) for as long as the program is there.
 - Pinned values are out of the line of eviction altogether: evicting only
   checks, once per program, whether the program is still there.
-- Everything behind the edge, which only the constant part read, may be evicted
+- Everything behind the edge, which only other constants read, may be evicted
   freely. It is never needed again.
-- Planning then skips the constant part without even looking it up: only the
+- Planning then skips the constants without even looking them up: only the
   outputs which depend on a parameter are planned.
 - When the program is removed, its token dies and what it pinned goes back in
   line, as the oldest there is.
@@ -46,16 +46,16 @@ parameter. On one CPU thread, an edit took:
 | 16384 | 2.47 ms | 2.5 µs |
 
 Ending the frame went from 332 µs to 0.3 µs at 16384 curves. Before, planning
-and eviction looked at all of the constant part on every edit.
+and eviction looked at all of the constants on every edit.
 
 ## Folding at load
 
 A host which loads a graph and never edits it can go one step further:
 `Engine::fold(program)`.
-- It runs the constant part once, on whatever executor the engine has, and
+- It works out the constants once, on whatever executor the engine has, and
   downloads what is needed from the device.
 - It makes a new program with only the operations which depend on a parameter,
-  and the values they read in place of the constant part, as constants.
+  and the values they read of the constants, stored in it.
 - The folded program has the same parameters and outputs. Its constants keep
   the keys they were derived under, so it gives the same results under the
   same keys as the program it was folded from, and shares them with it.

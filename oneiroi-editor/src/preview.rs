@@ -23,7 +23,7 @@ use oneiroi_core::{
         default_baked_material, default_material, standard_material,
     },
     node::{NodeRegistry, Topology},
-    store::Handle,
+    store::Location,
     wgsl::ShaderError,
 };
 use oneiroi_render::{
@@ -988,7 +988,7 @@ struct FrameMaterials {
     /// constants are not all there.
     materials: Vec<Option<FrameMaterial>>,
     /// The constants of all of them, one after the other.
-    constants: Vec<(iced::wgpu::Buffer, Handle)>,
+    constants: Vec<(iced::wgpu::Buffer, Location)>,
     /// The images of all of them, one after the other.
     images: Vec<ImageId>,
     /// Says whether the shadow map still shows the scene, see
@@ -1050,7 +1050,7 @@ impl FrameMaterials {
                 BakeState::Live => {
                     self.images.extend(textures.ids(&material.textures));
                     self.constants
-                        .extend(constants.map(|(page, handle)| (page.clone(), handle)));
+                        .extend(constants.map(|(page, location)| (page.clone(), location)));
                     (material.wgsl.clone(), material.structure, material.settings)
                 }
             };
@@ -1100,9 +1100,11 @@ impl FrameMaterials {
 
     /// The constants of all materials the way [`FrameMaterials::of`] takes
     /// them.
-    fn constants(&self) -> Vec<(&iced::wgpu::Buffer, Handle)> {
+    fn constants(&self) -> Vec<(&iced::wgpu::Buffer, Location)> {
         let constants = self.constants.iter();
-        constants.map(|(page, handle)| (page, *handle)).collect()
+        constants
+            .map(|(page, location)| (page, *location))
+            .collect()
     }
 
     /// What `drawn` is drawn with: its material, and for a surface without
@@ -1110,7 +1112,7 @@ impl FrameMaterials {
     fn of<'a>(
         &'a self,
         drawn: &DrawItem,
-        constants: &'a [(&'a iced::wgpu::Buffer, Handle)],
+        constants: &'a [(&'a iced::wgpu::Buffer, Location)],
     ) -> Option<ViewMaterial<'a>> {
         let material = drawn
             .material

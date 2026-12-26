@@ -9,7 +9,7 @@ mod requests;
 mod transfer;
 
 pub use deferred::DeferredExecutor;
-pub use oneiroi_core::device::{GpuStats, LevelStats, Placing};
+pub use oneiroi_core::device::{GpuStats, LevelStats, ProcessorChoice};
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -19,7 +19,7 @@ use oneiroi_core::{
     device::{self, Device, Limits, Plan, Ready},
     engine::{Executor, GatherRange, Work},
     node::{DeviceCaps, NodeDef},
-    store::{ContentKey, Handle, Store},
+    store::{ContentKey, Location, Store},
     tasks::TaskPool,
     wgsl::ShaderError,
 };
@@ -166,8 +166,8 @@ impl GpuExecutor {
     }
 
     /// Where work runs which both sides can do.
-    pub fn set_placing(&mut self, placing: Placing) {
-        self.plan.set_placing(placing);
+    pub fn set_processor_choice(&mut self, processor_choice: ProcessorChoice) {
+        self.plan.set_processor_choice(processor_choice);
     }
 
     /// How long work takes on this machine, to find where it is done sooner.
@@ -251,8 +251,8 @@ impl Device for GpuExecutor {
         })
     }
 
-    fn reachable(&self, handle: &Handle) -> bool {
-        self.page_reachable(handle)
+    fn reachable(&self, location: &Location) -> bool {
+        self.page_reachable(location)
     }
 
     fn records(&self) -> bool {

@@ -125,11 +125,11 @@ impl GodotExecutor {
         // What is to be read may not even be computed yet.
         self.hand_over();
         let start = self.plan.phases.start();
-        for (key, handle) in remote {
-            let Some(place) = self.place(&handle) else {
+        for (key, location) in remote {
+            let Some(place) = self.place(&location) else {
                 continue;
             };
-            if handle.len == 0 {
+            if location.len == 0 {
                 store.fill(key, &[]);
                 continue;
             }
@@ -137,7 +137,7 @@ impl GodotExecutor {
                 .rd
                 .buffer_get_data_ex(self.arena.buffer())
                 .offset_bytes(place * 4)
-                .size_bytes(handle.len * 4)
+                .size_bytes(location.len * 4)
                 .done();
             store.fill(
                 key,

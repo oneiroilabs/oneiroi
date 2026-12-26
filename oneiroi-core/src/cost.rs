@@ -140,7 +140,7 @@ impl PixelWork {
 /// Where a node runs.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Place {
+pub enum Processor {
     Cpu,
     Gpu,
 }
@@ -202,10 +202,10 @@ impl Prices {
     /// Where `batch` is done sooner, the time of the CPU and of the device
     /// added up. What the CPU makes has to be brought to the device, where it
     /// is drawn.
-    pub fn place(&self, batch: &Batch) -> Place {
+    pub fn processor(&self, batch: &Batch) -> Processor {
         match self.on_cpu(batch) <= self.on_gpu(batch) {
-            true => Place::Cpu,
-            false => Place::Gpu,
+            true => Processor::Cpu,
+            false => Processor::Gpu,
         }
     }
 
@@ -341,11 +341,15 @@ mod tests {
                 steps,
                 ..each.of(elements as usize)
             });
-            let faster: Place = match cpu < gpu {
-                true => Place::Cpu,
-                false => Place::Gpu,
+            let faster: Processor = match cpu < gpu {
+                true => Processor::Cpu,
+                false => Processor::Gpu,
             };
-            assert_eq!(Prices::DESKTOP.place(&batch), faster, "{name}: {batch:?}");
+            assert_eq!(
+                Prices::DESKTOP.processor(&batch),
+                faster,
+                "{name}: {batch:?}"
+            );
         }
     }
 
@@ -379,8 +383,8 @@ mod tests {
             submitted: true,
             ..alone
         };
-        assert_eq!(Prices::DESKTOP.place(&alone), Place::Cpu);
-        assert_eq!(Prices::DESKTOP.place(&with_others), Place::Gpu);
+        assert_eq!(Prices::DESKTOP.processor(&alone), Processor::Cpu);
+        assert_eq!(Prices::DESKTOP.processor(&with_others), Processor::Gpu);
     }
 
     #[test]

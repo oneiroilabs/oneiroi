@@ -560,7 +560,7 @@ impl<H: Host> Document<H> {
             JOINED,
             ty,
             match ty {
-                PinType::Exact(ty) if ty.parts => Cardinality::Grouped,
+                PinType::Exact(ty) if ty.composite => Cardinality::Grouped,
                 _ if parts
                     .iter()
                     .any(|part| part.cardinality == Cardinality::Grouped) =>

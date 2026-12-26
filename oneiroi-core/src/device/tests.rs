@@ -74,8 +74,8 @@ static ONLY_CPU: NodeDef = NodeDef {
 struct Tiny {
     plan: Plan,
     pages: Vec<Vec<u32>>,
-    /// How many dispatches each step had.
-    steps: Vec<usize>,
+    /// How many dispatches each round had.
+    rounds: Vec<usize>,
     brought_back: usize,
     /// How many times it was waited for.
     waits: usize,
@@ -105,7 +105,7 @@ impl Device for Tiny {
         })
     }
 
-    fn reachable(&self, _: &Handle) -> bool {
+    fn reachable(&self, _: &Location) -> bool {
         true
     }
 
@@ -132,19 +132,19 @@ impl Device for Tiny {
             if store.is_resident(key) {
                 continue;
             }
-            let handle = store.get(key).unwrap();
-            let words = &self.pages[handle.page as usize][handle.offset as usize..];
-            store.fill(key, &words[..handle.len as usize]);
+            let location = store.get(key).unwrap();
+            let words = &self.pages[location.page as usize][location.offset as usize..];
+            store.fill(key, &words[..location.len as usize]);
             self.brought_back += 1;
         }
     }
 
     fn record(&mut self) {
         let mut level = std::mem::take(&mut self.plan.level);
-        for step in level.steps() {
+        for round in level.rounds() {
             let before = self.pages.clone();
             let read = |page: u32, at: u32| before[page as usize][at as usize];
-            for dispatch in step {
+            for dispatch in round {
                 let (width, rows) = dispatch.groups;
                 assert!(width.max(rows) <= self.most_groups);
                 let calls = &level.calls()[dispatch.calls.start as usize..];
@@ -166,7 +166,7 @@ impl Device for Tiny {
                     }
                 }
             }
-            self.steps.push(step.len());
+            self.rounds.push(round.len());
         }
         level.clear();
         self.plan.level = level;
@@ -179,7 +179,7 @@ impl Tiny {
             most_groups,
             ..Self::default()
         };
-        tiny.plan.set_placing(Placing::Device);
+        tiny.plan.set_processor_choice(ProcessorChoice::Device);
         tiny
     }
 }
@@ -237,7 +237,7 @@ fn a_stage_and_a_level_are_done_before_what_reads_them() {
     let (device, made) = run(&[&STAGED, &NEXT], &inputs, 1024);
     assert_eq!(made, [vec![5, 7, 9], vec![23; 100]]);
     // Both calls of a node share a dispatch: the stage, its output, the next node.
-    assert_eq!(device.steps, [1, 1, 1]);
+    assert_eq!(device.rounds, [1, 1, 1]);
     assert_eq!(device.plan.stats.gpu, 4);
     let levels = device.plan.levels();
     assert_eq!(
@@ -263,7 +263,7 @@ fn no_dispatch_is_larger_than_the_device_takes() {
     for (input, made) in inputs.iter().zip(made) {
         assert_eq!(made, input.iter().map(|n| n + 1).collect::<Vec<_>>());
     }
-    assert_eq!(device.steps, [3]);
+    assert_eq!(device.rounds, [3]);
 }
 
 /// `joins` joins, each of what [`NEXT`] makes of numbers of its own.
@@ -303,7 +303,7 @@ fn joins_of_many_instances_share_a_dispatch() {
         assert_eq!(*made, expected);
     }
     // The nodes, then the joins.
-    assert_eq!(device.steps, [1, 1]);
+    assert_eq!(device.rounds, [1, 1]);
 }
 
 #[test]

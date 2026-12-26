@@ -6,7 +6,7 @@ together, what that costs, and how one instance follows another.
 ## One frame
 
 `Engine::evaluate(instances)` plans every instance it is given, and then
-runs all of it as one batch:
+runs all of it as one work list:
 - **Planning:**
   - Each instance adds only what the store is missing.
   - Work which is the same for two instances, or two graphs, has the same
@@ -14,7 +14,7 @@ runs all of it as one batch:
 - **Settled instances:** an instance whose outputs are all there holds them,
   the way it holds its parameters. Until a parameter changes, planning skips
   it altogether.
-- **Levels:** the batch is sorted into levels by what reads what.
+- **Levels:** the work list is sorted into levels by what reads what.
 - **One dispatch per node:** on the GPU, all calls of one node in a level
   are one dispatch, whichever graph or instance they come from.
 
@@ -24,7 +24,7 @@ runs all of it as one batch:
 |---|---|
 | Instances which changed, and the elements they make | Instances which did not change |
 | Kinds of nodes × levels: the dispatches | Graphs which use the same kinds of nodes |
-| Calls in the batch: their keys, their room in the store, their part of the table of calls | Instances or parts of graphs which are the same |
+| Calls in the work list: their keys, their room in the store, their part of the table of calls | Instances or parts of graphs which are the same |
 
 On the CPU, a call costs:
 - a key for each output;
@@ -119,7 +119,7 @@ spent reading the cells.
 ## Next
 
 - **Cheaper calls:** what is left per call is mostly looking up inputs in
-  the store. Handing the executor the handles the planner already found
+  the store. Handing the executor the locations the planner already found
   would save most of it.
 - **The allocator:** room is found in a tree of free runs, at four
   operations for each value. Lists of free runs by size, for small values,

@@ -11,7 +11,7 @@ use crate::{
 /// of a curve.
 static SEGMENT: TypeInfo = TypeInfo {
     name: "test.segment",
-    parts: true,
+    composite: true,
     ..f32::INFO
 };
 

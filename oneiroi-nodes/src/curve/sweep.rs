@@ -266,7 +266,7 @@ impl DataType for TubePatch {
     const NAME: &'static str = "tube_patch";
     const WGSL: &'static str = "TubePatch";
     /// A surface is all of its patches.
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::nested("segment", CurveSegment::INFO),
@@ -432,7 +432,7 @@ impl DataType for SweptPatch {
     const NAME: &'static str = "swept_patch";
     const WGSL: &'static str = "SweptPatch";
     /// A surface is all of its patches.
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::nested("spine", CurveSegment::INFO),

@@ -13,7 +13,7 @@ use oneiroi_core::{
     key::ContentKey,
     material::{Faces, Lighting, MaterialSettings, ShaderOp},
     node::{Drawable, NodeRegistry, PatchDetail, SingleStep},
-    store::Handle,
+    store::Location,
     types::{CopyRow, CopyTable, CopyTotal, DataType, Similarity},
 };
 use oneiroi_nodes::{
@@ -196,7 +196,7 @@ impl<'a> Scene<'a> {
                 count: true,
             }),
         };
-        let handle = |len| Handle {
+        let location = |len| Location {
             page: 0,
             offset: 0,
             len,
@@ -264,8 +264,8 @@ impl<'a> Scene<'a> {
         );
         let quad = (self.drawable.quad)(&self.shape).filter(|_| self.quads);
         let shape = CopiedShape {
-            elements: (&self.shape_page, handle(self.shape.len() as u32)),
-            groups: (&groups_page, handle(self.offsets.len() as u32)),
+            elements: (&self.shape_page, location(self.shape.len() as u32)),
+            groups: (&groups_page, location(self.offsets.len() as u32)),
             spheres: &spheres,
             detail,
             quad: quad.as_ref(),
@@ -273,7 +273,7 @@ impl<'a> Scene<'a> {
         };
         let (drawable, source) = match &self.places {
             None => {
-                let rows = (&self.rows, handle(self.rows_len));
+                let rows = (&self.rows, location(self.rows_len));
                 let copies = Copies {
                     places: self.in_places,
                     outer: self.in_outer,
@@ -296,10 +296,10 @@ impl<'a> Scene<'a> {
                     rows: None,
                     rows_each: 1,
                     table,
-                    places: handle(self.rows_len),
-                    values: Handle {
+                    places: location(self.rows_len),
+                    values: Location {
                         offset: self.rows_len,
-                        ..handle(0)
+                        ..location(0)
                     },
                     count: 1,
                     spheres: &spheres,

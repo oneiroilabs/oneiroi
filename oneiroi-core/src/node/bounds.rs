@@ -65,7 +65,7 @@ impl<'a> Known<'a> {
     pub fn is_empty(&self, index: usize) -> bool {
         self.store
             .get(self.keys[index])
-            .is_none_or(|handle| handle.len == 0)
+            .is_none_or(|location| location.len == 0)
     }
 
     pub fn ty(&self, index: usize) -> crate::types::TypeInfo {

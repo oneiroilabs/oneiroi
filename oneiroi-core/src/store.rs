@@ -1,6 +1,6 @@
 //! The content-addressed storage every backend reads from and writes to.
 //!
-//! All data lives in pages of 32-bit words. A [`Handle`] addresses a range of
+//! All data lives in pages of 32-bit words. A [`Location`] addresses a range of
 //! words inside one page and means the same thing on the CPU (an index into
 //! a `Vec<u32>`) and on the GPU (an index into a bound array of buffers).
 //!
@@ -31,14 +31,14 @@ use crate::{
 /// Where an entry lives: `len` words starting at `offset` in page `page`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Pod, Zeroable)]
-pub struct Handle {
+pub struct Location {
     pub page: u32,
     pub offset: u32,
     pub len: u32,
 }
 
 struct Entry {
-    handle: Handle,
+    location: Location,
     last_used: u64,
     /// Whether the words in the page are the value. If not, only the
     /// backend which computed it has them so far.
@@ -59,12 +59,12 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(handle: Handle, frame: u64) -> Self {
+    fn new(location: Location, frame: u64) -> Self {
         Self {
-            handle,
+            location,
             last_used: frame,
             // Nothing is as good on one side as on the other.
-            resident: handle.len == 0,
+            resident: location.len == 0,
             alias: false,
             has_aliases: false,
             has_bounds: false,
@@ -135,15 +135,15 @@ impl Store {
         self.entries.contains_key(&key)
     }
 
-    pub fn get(&self, key: ContentKey) -> Option<Handle> {
-        self.entries.get(&key).map(|entry| entry.handle)
+    pub fn get(&self, key: ContentKey) -> Option<Location> {
+        self.entries.get(&key).map(|entry| entry.location)
     }
 
     /// Like [`Store::get`] but also protects the entry from eviction for
     /// the current frame.
-    pub fn touch(&mut self, key: ContentKey) -> Option<Handle> {
+    pub fn touch(&mut self, key: ContentKey) -> Option<Location> {
         let entry = self.entries.get_mut(&key)?;
-        let (handle, alias) = (entry.handle, entry.alias);
+        let (location, alias) = (entry.location, entry.alias);
         if entry.last_used != self.frame {
             entry.last_used = self.frame;
             entry.protected = false;
@@ -153,7 +153,7 @@ impl Store {
         if alias {
             self.touch(self.parents[&key]);
         }
-        Some(handle)
+        Some(location)
     }
 
     /// Whether the value of `key` can be read from the store right now.
@@ -179,15 +179,15 @@ impl Store {
         parent: ContentKey,
         start: u32,
         len: u32,
-    ) -> Option<Handle> {
-        if let Some(handle) = self.touch(key) {
-            return Some(handle);
+    ) -> Option<Location> {
+        if let Some(location) = self.touch(key) {
+            return Some(location);
         }
         let whole = self.touch(parent)?;
         if start.checked_add(len)? > whole.len {
             return None;
         }
-        let handle = Handle {
+        let location = Location {
             page: whole.page,
             offset: whole.offset + start,
             len,
@@ -197,55 +197,55 @@ impl Store {
             Entry {
                 alias: true,
                 resident: false,
-                ..Entry::new(handle, self.frame)
+                ..Entry::new(location, self.frame)
             },
         );
         self.add_alias(parent, key);
-        Some(handle)
+        Some(location)
     }
 
     /// Stores `words` under `key`. An existing entry is kept as it is,
     /// since equal keys mean equal content.
-    pub fn insert(&mut self, key: ContentKey, words: &[u32]) -> Handle {
+    pub fn insert(&mut self, key: ContentKey, words: &[u32]) -> Location {
         if let Some(entry) = self.entries.get(&key) {
-            let (handle, resident) = (entry.handle, entry.resident);
+            let (location, resident) = (entry.location, entry.resident);
             // The backend reserved the place but did not write it, so the words are
             // uploaded.
             if !resident && self.fill(key, words) && !words.is_empty() {
-                self.pages[handle.page as usize]
-                    .mark_dirty(handle.offset, handle.offset + handle.len);
+                self.pages[location.page as usize]
+                    .mark_dirty(location.offset, location.offset + location.len);
             }
             self.touch(key);
-            return handle;
+            return location;
         }
 
-        let handle = self.reserve(key, words.len() as u32);
-        let page = &mut self.pages[handle.page as usize];
+        let location = self.reserve(key, words.len() as u32);
+        let page = &mut self.pages[location.page as usize];
         page.words
-            .get_mut(handle.offset as usize, words.len())
+            .get_mut(location.offset as usize, words.len())
             .copy_from_slice(words);
         if !words.is_empty() {
-            page.mark_dirty(handle.offset, handle.offset + handle.len);
+            page.mark_dirty(location.offset, location.offset + location.len);
         }
         self.entries.get_mut(&key).unwrap().resident = true;
-        handle
+        location
     }
 
     /// Stores `words` as a value of type `ty` under its
     /// [`ContentKey::of_data`], which is found while the words are copied:
     /// they are read once for both. An existing entry is kept as it is.
-    pub fn insert_data(&mut self, ty: &TypeInfo, words: &[u32]) -> (ContentKey, Handle) {
+    pub fn insert_data(&mut self, ty: &TypeInfo, words: &[u32]) -> (ContentKey, Location) {
         /// Small enough for what was just copied to be hashed from cache.
         const CHUNK: usize = 1 << 12;
 
-        let handle = self.alloc(words.len() as u32);
+        let location = self.alloc(words.len() as u32);
         let mut hasher = KeyHasher::new(0);
         hasher.write(ty.name);
         // What hashing a slice writes: its length, and then its bytes.
         hasher.0.write_usize(words.len());
-        let target = self.pages[handle.page as usize]
+        let target = self.pages[location.page as usize]
             .words
-            .get_mut(handle.offset as usize, words.len());
+            .get_mut(location.offset as usize, words.len());
         for (target, source) in target.chunks_mut(CHUNK).zip(words.chunks(CHUNK)) {
             target.copy_from_slice(source);
             hasher.0.write(bytemuck::cast_slice(source));
@@ -254,41 +254,42 @@ impl Store {
 
         if self.entries.contains_key(&key) {
             // The words were here already, the copy is not needed.
-            self.free(handle);
+            self.free(location);
             return (key, self.insert(key, words));
         }
-        self.used_words += handle.len as u64;
+        self.used_words += location.len as u64;
         if !words.is_empty() {
-            self.pages[handle.page as usize].mark_dirty(handle.offset, handle.offset + handle.len);
+            self.pages[location.page as usize]
+                .mark_dirty(location.offset, location.offset + location.len);
         }
         self.add(
             key,
             Entry {
                 resident: true,
-                ..Entry::new(handle, self.frame)
+                ..Entry::new(location, self.frame)
             },
         );
-        (key, handle)
+        (key, location)
     }
 
     /// Room for the value of `key`, to be written in place: a CPU kernel
     /// writes its outputs right where they are kept. Nothing else may be
     /// stored under `key` yet. [`Store::commit`] it once it is written.
-    pub fn reserve_output(&mut self, key: ContentKey, len: u32) -> Handle {
+    pub fn reserve_output(&mut self, key: ContentKey, len: u32) -> Location {
         // A hold is of the key, so it carries over to the new value.
         let holds = self.entries.get(&key).map_or(0, |entry| entry.holds);
         self.remove(key);
-        let handle = self.alloc(len);
+        let location = self.alloc(len);
         self.used_words += len as u64;
         self.add(
             key,
             Entry {
                 resident: false,
                 holds,
-                ..Entry::new(handle, self.frame)
+                ..Entry::new(location, self.frame)
             },
         );
-        handle
+        location
     }
 
     /// The words of a value reserved with [`Store::reserve_output`], to
@@ -299,11 +300,11 @@ impl Store {
     /// Nothing else may read or write these words while the slice lives,
     /// and nothing may be evicted or removed meanwhile. Other values may
     /// be read meanwhile, see [`Store::words_unbound`].
-    pub unsafe fn output_words<'a>(&self, handle: Handle) -> &'a mut [u32] {
+    pub unsafe fn output_words<'a>(&self, location: Location) -> &'a mut [u32] {
         unsafe {
-            self.pages[handle.page as usize]
+            self.pages[location.page as usize]
                 .words
-                .range_mut(handle.offset as usize, handle.len as usize)
+                .range_mut(location.offset as usize, location.len as usize)
         }
     }
 
@@ -313,10 +314,10 @@ impl Store {
     ///
     /// The value must not be removed, evicted or written while the slice
     /// lives. Other values may be reserved and written meanwhile.
-    pub unsafe fn words_unbound<'a>(&self, handle: Handle) -> &'a [u32] {
-        let words = self.pages[handle.page as usize]
+    pub unsafe fn words_unbound<'a>(&self, location: Location) -> &'a [u32] {
+        let words = self.pages[location.page as usize]
             .words
-            .get(handle.offset as usize, handle.len as usize);
+            .get(location.offset as usize, location.len as usize);
         unsafe { std::slice::from_raw_parts(words.as_ptr(), words.len()) }
     }
 
@@ -325,10 +326,10 @@ impl Store {
     pub fn commit(&mut self, key: ContentKey) {
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.resident = true;
-            let handle = entry.handle;
-            if handle.len > 0 {
-                self.pages[handle.page as usize]
-                    .mark_dirty(handle.offset, handle.offset + handle.len);
+            let location = entry.location;
+            if location.len > 0 {
+                self.pages[location.page as usize]
+                    .mark_dirty(location.offset, location.offset + location.len);
             }
         }
     }
@@ -346,8 +347,8 @@ impl Store {
         };
         match entry.alias {
             false => {
-                self.free(entry.handle);
-                self.used_words -= entry.handle.len as u64;
+                self.free(entry.location);
+                self.used_words -= entry.location.len as u64;
             }
             true => {
                 let parent = self.parents.remove(&key);
@@ -399,31 +400,31 @@ impl Store {
     /// Makes room for a value of `len` words which a backend computes and
     /// keeps on its side. The store knows where the value belongs, but not
     /// what it is until it gets [filled in](Store::fill).
-    pub fn reserve(&mut self, key: ContentKey, len: u32) -> Handle {
-        if let Some(handle) = self.touch(key) {
-            return handle;
+    pub fn reserve(&mut self, key: ContentKey, len: u32) -> Location {
+        if let Some(location) = self.touch(key) {
+            return location;
         }
 
-        let handle = self.alloc(len);
+        let location = self.alloc(len);
         self.used_words += len as u64;
-        self.add(key, Entry::new(handle, self.frame));
-        handle
+        self.add(key, Entry::new(location, self.frame));
+        location
     }
 
     /// [`Store::reserve`] for many values at once, which go one after the
     /// other into as few ranges as fit into a page: a range is found once for
     /// all of them instead of once for each. Every value is freed on its own
-    /// later, like any other. Pushes the handle of each onto `handles`, in
+    /// later, like any other. Pushes the location of each onto `locations`, in
     /// their order.
-    pub fn reserve_many(&mut self, wanted: &[(ContentKey, u32)], handles: &mut Vec<Handle>) {
-        let start = handles.len();
+    pub fn reserve_many(&mut self, wanted: &[(ContentKey, u32)], locations: &mut Vec<Location>) {
+        let start = locations.len();
         // What is here already keeps its place, the rest is unset so far.
         let mut missing = 0u64;
         for (key, len) in wanted {
             match self.touch(*key) {
-                Some(handle) => handles.push(handle),
+                Some(location) => locations.push(location),
                 None => {
-                    handles.push(Handle {
+                    locations.push(Location {
                         page: u32::MAX,
                         offset: 0,
                         len: *len,
@@ -435,8 +436,8 @@ impl Store {
         if missing == 0 {
             // Values of no words, or all of them here.
             for (index, (key, len)) in wanted.iter().enumerate() {
-                if handles[start + index].page == u32::MAX {
-                    handles[start + index] = self.reserve(*key, *len);
+                if locations[start + index].page == u32::MAX {
+                    locations[start + index] = self.reserve(*key, *len);
                 }
             }
             return;
@@ -449,9 +450,9 @@ impl Store {
             let mut end = index;
             let mut total = 0u32;
             while end < wanted.len() {
-                let handle = handles[start + end];
-                let len = if handle.page == u32::MAX {
-                    handle.len
+                let location = locations[start + end];
+                let len = if location.page == u32::MAX {
+                    location.len
                 } else {
                     0
                 };
@@ -465,11 +466,11 @@ impl Store {
             self.used_words += total as u64;
             let mut offset = room.offset;
             for at in index..end {
-                if handles[start + at].page != u32::MAX {
+                if locations[start + at].page != u32::MAX {
                     continue;
                 }
                 let (key, len) = wanted[at];
-                let handle = Handle {
+                let location = Location {
                     page: room.page,
                     offset,
                     len,
@@ -477,13 +478,13 @@ impl Store {
                 offset += len;
                 // Wanted twice: the first one has it.
                 if let Some(entry) = self.entries.get(&key) {
-                    handles[start + at] = entry.handle;
-                    self.free(handle);
+                    locations[start + at] = entry.location;
+                    self.free(location);
                     self.used_words -= len as u64;
                     continue;
                 }
-                handles[start + at] = handle;
-                self.add(key, Entry::new(handle, self.frame));
+                locations[start + at] = location;
+                self.add(key, Entry::new(location, self.frame));
             }
             index = end;
         }
@@ -495,28 +496,28 @@ impl Store {
         let Some(entry) = self.entries.get_mut(&key) else {
             return false;
         };
-        if entry.handle.len as usize != words.len() {
+        if entry.location.len as usize != words.len() {
             return false;
         }
         entry.resident = true;
-        let handle = entry.handle;
+        let location = entry.location;
         // The backend has these words already, so they are not dirty.
-        self.pages[handle.page as usize]
+        self.pages[location.page as usize]
             .words
-            .get_mut(handle.offset as usize, words.len())
+            .get_mut(location.offset as usize, words.len())
             .copy_from_slice(words);
         true
     }
 
-    pub fn words(&self, handle: Handle) -> &[u32] {
-        self.pages[handle.page as usize]
+    pub fn words(&self, location: Location) -> &[u32] {
+        self.pages[location.page as usize]
             .words
-            .get(handle.offset as usize, handle.len as usize)
+            .get(location.offset as usize, location.len as usize)
     }
 
-    pub fn slice<T: DataType>(&self, handle: Handle) -> &[T] {
-        debug_assert_eq!(handle.len % T::INFO.words, 0);
-        bytemuck::cast_slice(self.words(handle))
+    pub fn slice<T: DataType>(&self, location: Location) -> &[T] {
+        debug_assert_eq!(location.len % T::INFO.words, 0);
+        bytemuck::cast_slice(self.words(location))
     }
 
     /// The value of `key`, if it is here and not only on the backend.
@@ -525,7 +526,7 @@ impl Store {
             .entries
             .get(&key)
             .filter(|entry| self.resident(key, entry))?;
-        Some(self.slice(entry.handle))
+        Some(self.slice(entry.location))
     }
 
     /// Says that the value of `key` is in `bounds`, for as long as it is here. A

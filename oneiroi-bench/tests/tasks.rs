@@ -48,7 +48,7 @@ fn outputs(engine: &Engine, instances: &[Instance]) -> Vec<(String, Option<Vec<u
             let words = engine
                 .output_key(instance, &output.name)
                 .and_then(|key| engine.store().get(key))
-                .map(|handle| engine.store().words(handle).to_vec());
+                .map(|location| engine.store().words(location).to_vec());
             all.push((format!("{index}.{}", output.name), words));
         }
     }

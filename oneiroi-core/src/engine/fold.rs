@@ -1,4 +1,4 @@
-//! Folding the constant part of a program into constants, once, for a host
+//! Folding the constants of a program into its slots, once, for a host
 //! which never edits it.
 
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
 };
 
 impl<E: Executor> Engine<E> {
-    /// The program `id` with its constant part folded: run once, here, and put
+    /// The program `id` with its constants folded: run once, here, and put
     /// into the new program as constants. Only what depends on a parameter is left
     /// to run.
     ///
@@ -21,12 +21,12 @@ impl<E: Executor> Engine<E> {
     /// keep their keys, so they are still shared with other programs.
     pub fn fold(&mut self, id: ProgramId) -> ProgramId {
         let program = self.programs.get(id);
-        let statics = &*self.statics.find(&self.programs, id);
+        let constants = &*self.constants.find(&self.programs, id);
         let mut keep = vec![false; program.ops.len()];
-        for op in &statics.dynamic_ops {
+        for op in &constants.dynamic_ops {
             keep[*op as usize] = true;
         }
-        // What of the constant part is still needed, and is not a constant
+        // What of the constants is still needed, and is not a constant slot
         // already: those values are run for.
         let needed: Vec<SlotId> = program
             .needed(&keep)
@@ -34,15 +34,15 @@ impl<E: Executor> Engine<E> {
             .enumerate()
             .filter(|(index, needed)| {
                 **needed
-                    && !statics.dynamic[*index]
+                    && !constants.dynamic[*index]
                     && matches!(program.slots[*index].source, SlotSource::Op { .. })
             })
             .map(|(index, _)| SlotId(index as u32))
             .collect();
 
         let keys = Keys {
-            slots: statics.keys.clone(),
-            calls: statics.calls.clone(),
+            slots: constants.keys.clone(),
+            calls: constants.calls.clone(),
         };
         let scope = Scope {
             program,
@@ -71,8 +71,8 @@ impl<E: Executor> Engine<E> {
         let values = values
             .into_iter()
             .map(|(slot, key)| {
-                let handle = self.store.get(key).expect("the constant part ran");
-                (slot, (key, self.store.words(handle).into()))
+                let location = self.store.get(key).expect("the constants ran");
+                (slot, (key, self.store.words(location).into()))
             })
             .collect();
 

@@ -23,7 +23,7 @@ nothing of them.
 
 | Crate | What it has |
 |---|---|
-| `oneiroi-meta` | The plain data of a gizmo, `meta::gizmo`: `Handle`, `Guide`, `Constraint`, `Shape`, `Move`, `Edit`, `GizmoInputs`, and `GizmoMeta`, which is two function pointers per node. It depends on nothing, like the rest of meta. |
+| `oneiroi-meta` | The plain data of a gizmo, `meta::gizmo`: `Handle`, `Guide`, `Constraint`, `HandleShape`, `Move`, `Edit`, `GizmoInputs`, and `GizmoMeta`, which is two function pointers per node. It depends on nothing, like the rest of meta. |
 | `oneiroi-nodes`, feature `meta` | The `Handled` trait over `DataType`, and the gizmo of each node, registered into the `MetaRegistry` next to its documentation. |
 | `oneiroi-document` | `GizmoView`: what is seen of a gizmo through a camera (`Lens`), what the mouse picks, selects and drags, and what a drag sets. It returns plain marks to paint, lines and areas in pixels. |
 | `oneiroi-editor`, `oneiroi-godot` | Where the mouse and the camera are, and painting the marks in the colors of the interface. |

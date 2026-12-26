@@ -8,12 +8,12 @@ use std::{
 
 use crate::{
     node::{Inputs, NodeDef, Outputs},
-    store::{ContentKey, Handle, Store},
+    store::{ContentKey, Location, Store},
     tasks::{Inline, TaskPool},
 };
 
 /// One node to run. Every input is either in the store already or an
-/// output of work that comes earlier in the same batch.
+/// output of work that comes earlier in the same work list.
 #[derive(Debug)]
 pub struct Work {
     pub node: &'static NodeDef,
@@ -31,7 +31,7 @@ pub trait Executor {
 
     /// Hands everything which was recorded to wherever it runs. The engine
     /// calls it once everything it was asked for is planned to run, so a
-    /// backend may hold work back until then, across batches and joins. A
+    /// backend may hold work back until then, across work lists and joins. A
     /// backend which runs everything right away has nothing to do.
     fn submit(&mut self) {}
 
@@ -71,10 +71,10 @@ pub trait Executor {
         let whole = unsafe { store.output_words(whole) };
         let mut at = 0;
         for range in ranges {
-            let Some(handle) = store.get(range.key) else {
+            let Some(location) = store.get(range.key) else {
                 continue;
             };
-            let words = unsafe { store.words_unbound(handle) };
+            let words = unsafe { store.words_unbound(location) };
             let words = &words[range.start as usize..][..range.len as usize];
             for (to, word) in whole[at..at + words.len()].iter_mut().zip(words) {
                 *to = range.rebase(*word);
@@ -211,7 +211,7 @@ impl Phases {
 /// splits its work up only over the [`TaskPool`] it is given, which is
 /// [`Inline`] unless [`CpuExecutor::set_tasks`] says otherwise.
 pub struct CpuExecutor {
-    handles: Vec<Handle>,
+    locations: Vec<Location>,
     phases: Phases,
     tasks: Arc<dyn TaskPool>,
 }
@@ -225,7 +225,7 @@ impl Default for CpuExecutor {
 impl CpuExecutor {
     pub fn with_tasks(tasks: Arc<dyn TaskPool>) -> Self {
         Self {
-            handles: Vec::new(),
+            locations: Vec::new(),
             phases: Phases::default(),
             tasks,
         }
@@ -256,8 +256,8 @@ impl CpuExecutor {
 impl Executor for CpuExecutor {
     fn execute(&mut self, store: &mut Store, work: &[Work]) {
         for item in work {
-            self.handles.clear();
-            self.handles.extend(item.inputs.iter().map(|key| {
+            self.locations.clear();
+            self.locations.extend(item.inputs.iter().map(|key| {
                 store
                     .get(*key)
                     .expect("planned inputs are stored before they are read")
@@ -268,7 +268,7 @@ impl Executor for CpuExecutor {
             // under other keys, in room which is reserved anew, so writing
             // them never touches what the inputs read.
             let inputs =
-                unsafe { Inputs::unbound(store, item.node.inputs, &self.handles, &*self.tasks) };
+                unsafe { Inputs::unbound(store, item.node.inputs, &self.locations, &*self.tasks) };
             let mut outputs = Outputs::new(store, item.node.outputs, &item.outputs);
             let start = self.phases.start();
             (item.node.cpu)(&inputs, &mut outputs);

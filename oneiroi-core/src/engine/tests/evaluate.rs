@@ -139,7 +139,7 @@ fn an_instance_which_did_not_change_is_not_planned_and_keeps_its_outputs() {
     assert!(instance.held.is_some());
 
     // Without the instances, nothing holds anything anymore.
-    let boundary = engine.statics.get(id).unwrap().constant_boundary.len();
+    let boundary = engine.constants.get(id).unwrap().constant_boundary.len();
     drop((instance, other));
     engine.end_frame(0);
     engine.end_frame(0);

@@ -19,7 +19,7 @@ use oneiroi_core::{
     material::{MaterialSettings, default_material, standard_material},
     node::{Drawable, NodeRegistry},
     program::ProgramId,
-    store::Handle,
+    store::Location,
 };
 use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
@@ -340,11 +340,11 @@ fn run(
 #[derive(Clone)]
 struct Shown {
     drawable: Drawable,
-    handle: Handle,
+    location: Location,
     wgsl: std::sync::Arc<str>,
     structure: u64,
     settings: MaterialSettings,
-    constants: Vec<Handle>,
+    constants: Vec<Location>,
 }
 
 fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Vec<Shown> {
@@ -372,7 +372,7 @@ fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Ve
             drawable: *registry
                 .drawable(&program.slot(output.slot).ty)
                 .expect("a surface"),
-            handle: engine.store().get(key).unwrap(),
+            location: engine.store().get(key).unwrap(),
             wgsl: material.wgsl.clone(),
             structure: material.structure,
             settings: material.settings,
@@ -462,9 +462,9 @@ impl Bench {
         for at in 1..=shown.len() {
             let joins = at < shown.len() && self.one_view && {
                 let (before, next) = (&shown[at - 1], &shown[at]);
-                before.handle.page == next.handle.page
+                before.location.page == next.location.page
                     && before.drawable.ty.name == next.drawable.ty.name
-                    && before.handle.offset + before.handle.len == next.handle.offset
+                    && before.location.offset + before.location.len == next.location.offset
             };
             if !joins {
                 views.push(&shown[from..at]);
@@ -478,7 +478,7 @@ impl Bench {
                     shown
                         .constants
                         .iter()
-                        .map(|handle| (executor.page(handle.page).unwrap(), *handle))
+                        .map(|location| (executor.page(location.page).unwrap(), *location))
                         .collect()
                 })
                 .collect();
@@ -488,7 +488,7 @@ impl Bench {
                 .iter()
                 .zip(&constants)
                 .map(|(shown, constants)| ViewSlice {
-                    first: (shown.handle.offset - first.handle.offset) / words,
+                    first: (shown.location.offset - first.location.offset) / words,
                     material: Some(ViewMaterial {
                         wgsl: &shown.wgsl,
                         structure: shown.structure,
@@ -500,18 +500,18 @@ impl Bench {
                 .collect();
             renderer.stage.use_slices(index, &materials);
             let last = &slices[slices.len() - 1];
-            let handle = Handle {
-                len: last.handle.offset + last.handle.len - first.handle.offset,
-                ..first.handle
+            let location = Location {
+                len: last.location.offset + last.location.len - first.location.offset,
+                ..first.location
             };
-            let page = executor.page(first.handle.page).unwrap();
+            let page = executor.page(first.location.page).unwrap();
             renderer.stage.prepare_view(
                 index,
                 &self.device,
                 &self.queue,
                 SIZE,
                 &first.drawable,
-                DrawSource::Elements(page, handle),
+                DrawSource::Elements(page, location),
                 &self.view,
             );
         }
@@ -859,14 +859,14 @@ fn bake(bench: &Bench) {
             mapped_at_creation: false,
         });
         queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&words));
-        let constants: Vec<(&wgpu::Buffer, Handle)> = (0..generated.constants.len() as u32)
+        let constants: Vec<(&wgpu::Buffer, Location)> = (0..generated.constants.len() as u32)
             .map(|at| {
-                let handle = Handle {
+                let location = Location {
                     page: 0,
                     offset: at * 4,
                     len: 4,
                 };
-                (&buffer, handle)
+                (&buffer, location)
             })
             .collect();
         let material = BakeMaterial {

@@ -532,7 +532,7 @@ impl Scene {
         let (generated, constants) = self.material_of(color, alpha, settings);
         let constants: Vec<_> = constants
             .iter()
-            .map(|(page, handle)| (page, *handle))
+            .map(|(page, location)| (page, *location))
             .collect();
         renderer.stage.use_material(
             index,
@@ -555,7 +555,7 @@ impl Scene {
         settings: MaterialSettings,
     ) -> (
         oneiroi_core::material::Generated,
-        Vec<(wgpu::Buffer, oneiroi_core::store::Handle)>,
+        Vec<(wgpu::Buffer, oneiroi_core::store::Location)>,
     ) {
         let exprs = [
             Expr::Constant(ConstantKind::Vec3),
@@ -580,13 +580,13 @@ impl Scene {
                     .output_key(&self.instance, names[expr as usize])
                     .unwrap();
                 let (store, executor) = self.engine.parts_mut();
-                let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle, key)
+                let location = store.get(key).unwrap();
+                (executor.page(location.page).unwrap().clone(), location, key)
             })
             .collect();
         let constants = constants
             .into_iter()
-            .map(|(page, handle, _)| (page, handle))
+            .map(|(page, location, _)| (page, location))
             .collect();
         (generated, constants)
     }
@@ -617,13 +617,13 @@ impl Scene {
                     .output_key(&self.instance, names[expr as usize])
                     .unwrap();
                 let (store, executor) = self.engine.parts_mut();
-                let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle, key)
+                let location = store.get(key).unwrap();
+                (executor.page(location.page).unwrap().clone(), location, key)
             })
             .collect();
         let pages: Vec<_> = pages
             .iter()
-            .map(|(page, handle, _)| (page, *handle))
+            .map(|(page, location, _)| (page, *location))
             .collect();
         renderer.stage.use_material(
             0,
@@ -676,13 +676,13 @@ impl Scene {
                     .output_key(&self.instance, names[expr as usize])
                     .unwrap();
                 let (store, executor) = self.engine.parts_mut();
-                let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle, key)
+                let location = store.get(key).unwrap();
+                (executor.page(location.page).unwrap().clone(), location, key)
             })
             .collect();
         let pages: Vec<_> = pages
             .iter()
-            .map(|(page, handle, _)| (page, *handle))
+            .map(|(page, location, _)| (page, *location))
             .collect();
         renderer.stage.use_material(
             0,
@@ -734,13 +734,13 @@ impl Scene {
                 let name = names.iter().find(|(at, _)| *at == expr).unwrap().1;
                 let key = self.engine.output_key(&self.instance, name).unwrap();
                 let (store, executor) = self.engine.parts_mut();
-                let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle, key)
+                let location = store.get(key).unwrap();
+                (executor.page(location.page).unwrap().clone(), location, key)
             })
             .collect();
         let pages: Vec<_> = pages
             .iter()
-            .map(|(page, handle, _)| (page, *handle))
+            .map(|(page, location, _)| (page, *location))
             .collect();
         renderer.stage.use_material(
             0,
@@ -793,13 +793,13 @@ impl Scene {
                 let name = names.iter().find(|(at, _)| *at == expr).unwrap().1;
                 let key = self.engine.output_key(&self.instance, name).unwrap();
                 let (store, executor) = self.engine.parts_mut();
-                let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle, key)
+                let location = store.get(key).unwrap();
+                (executor.page(location.page).unwrap().clone(), location, key)
             })
             .collect();
         let pages: Vec<_> = pages
             .iter()
-            .map(|(page, handle, _)| (page, *handle))
+            .map(|(page, location, _)| (page, *location))
             .collect();
         let (device, queue) = (self.device.clone(), self.queue.clone());
         let all = renderer.stage.images(&device, &queue);
@@ -829,7 +829,7 @@ impl Scene {
         let period = baker.period(7).filter(|_| !drawn.constants.is_empty());
         let period: Vec<_> = period
             .iter()
-            .map(|(buffer, handle)| (buffer, *handle))
+            .map(|(buffer, location)| (buffer, *location))
             .collect();
         renderer.stage.use_material(
             0,
@@ -908,13 +908,13 @@ impl Scene {
                 let name = constants[(expr - first) as usize];
                 let key = self.engine.output_key(&self.instance, name).unwrap();
                 let (store, executor) = self.engine.parts_mut();
-                let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle, key)
+                let location = store.get(key).unwrap();
+                (executor.page(location.page).unwrap().clone(), location, key)
             })
             .collect();
         let pages: Vec<_> = pages
             .iter()
-            .map(|(page, handle, _)| (page, *handle))
+            .map(|(page, location, _)| (page, *location))
             .collect();
         renderer.stage.use_material(
             index,
@@ -966,15 +966,15 @@ impl Scene {
 
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
-        let handle = store.get(key).unwrap();
-        let page = executor.page(handle.page).unwrap();
+        let location = store.get(key).unwrap();
+        let page = executor.page(location.page).unwrap();
         renderer.stage.prepare_view(
             index,
             &self.device,
             &self.queue,
             size,
             &drawable,
-            DrawSource::Elements(page, handle),
+            DrawSource::Elements(page, location),
             &view,
         );
     }
@@ -1202,9 +1202,9 @@ fn a_device_can_turn_up_later() {
     let (store, executor) = engine.parts_mut();
     let gpu = executor.gpu_mut().unwrap();
     gpu.sync(store);
-    let handle = store.get(key).unwrap();
+    let location = store.get(key).unwrap();
     // 2 segments and 2 caps.
-    assert!(gpu.page(handle.page).is_some() && handle.len == 4 * 42);
+    assert!(gpu.page(location.page).is_some() && location.len == 4 * 42);
 }
 
 /// Both ways of drawing a surface as fine as it appears: with vertex
@@ -1589,8 +1589,8 @@ fn several_views_draw_the_same_patches() {
         let ran = scene.engine.executor().stats();
         let (store, executor) = scene.engine.parts_mut();
         executor.sync(store);
-        let handle = store.get(key).unwrap();
-        let page = executor.page(handle.page).unwrap();
+        let location = store.get(key).unwrap();
+        let page = executor.page(location.page).unwrap();
         for (index, view) in [front_view, side_view].iter().enumerate() {
             renderer.stage.prepare_view(
                 index,
@@ -1598,7 +1598,7 @@ fn several_views_draw_the_same_patches() {
                 &scene.queue,
                 (SIZE, SIZE),
                 &drawable,
-                DrawSource::Elements(page, handle),
+                DrawSource::Elements(page, location),
                 view,
             );
         }
@@ -1648,8 +1648,8 @@ fn the_arguments_of_views_are_written_once_and_only_when_they_change() {
             .unwrap();
         let (store, executor) = scene.engine.parts_mut();
         executor.sync(store);
-        let handle = store.get(key).unwrap();
-        let page = executor.page(handle.page).unwrap();
+        let location = store.get(key).unwrap();
+        let page = executor.page(location.page).unwrap();
         let frame = |renderer: &mut Renderer, views: &[(usize, &DrawView)]| {
             for (index, view) in views {
                 renderer.stage.prepare_view(
@@ -1658,7 +1658,7 @@ fn the_arguments_of_views_are_written_once_and_only_when_they_change() {
                     &scene.queue,
                     (SIZE, SIZE),
                     &drawable,
-                    DrawSource::Elements(page, handle),
+                    DrawSource::Elements(page, location),
                     view,
                 );
             }
@@ -1724,8 +1724,8 @@ fn several_views_count_their_own_triangles() {
             .unwrap();
         let (store, executor) = scene.engine.parts_mut();
         executor.sync(store);
-        let handle = store.get(key).unwrap();
-        let page = executor.page(handle.page).unwrap();
+        let location = store.get(key).unwrap();
+        let page = executor.page(location.page).unwrap();
         // The far one first, so the front one is no leftover of view 0.
         for (index, view) in [far_view, front_view, far_view].iter().enumerate() {
             renderer.stage.prepare_view(
@@ -1734,7 +1734,7 @@ fn several_views_count_their_own_triangles() {
                 &scene.queue,
                 (SIZE, SIZE),
                 &drawable,
-                DrawSource::Elements(page, handle),
+                DrawSource::Elements(page, location),
                 view,
             );
         }
@@ -2039,8 +2039,8 @@ fn values_drawn_together_hide_each_other() {
         executor.sync(store);
         renderer.stage.clear();
         for (index, (key, drawable)) in keys.iter().zip(&drawables).enumerate() {
-            let handle = store.get(*key).unwrap();
-            let page = executor.page(handle.page).unwrap();
+            let location = store.get(*key).unwrap();
+            let page = executor.page(location.page).unwrap();
             let view = match index {
                 0 => view,
                 _ => DrawView {
@@ -2054,7 +2054,7 @@ fn values_drawn_together_hide_each_other() {
                 &scene.queue,
                 (SIZE, SIZE),
                 drawable,
-                DrawSource::Elements(page, handle),
+                DrawSource::Elements(page, location),
                 &view,
             );
         }
@@ -2220,7 +2220,7 @@ fn a_material_reads_its_constants_where_they_are() {
         let mut moved = bound.clone();
         moved[emissive] = (
             &other,
-            oneiroi_core::store::Handle {
+            oneiroi_core::store::Location {
                 page: 9,
                 offset: far as u32,
                 len: 3,
@@ -2476,9 +2476,11 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
             let red = scene.material_of("red", "one", unlit);
             let green = scene.material_of("green", "one", second_settings);
             fn constants(
-                of: &[(wgpu::Buffer, oneiroi_core::store::Handle)],
-            ) -> Vec<(&wgpu::Buffer, oneiroi_core::store::Handle)> {
-                of.iter().map(|(page, handle)| (page, *handle)).collect()
+                of: &[(wgpu::Buffer, oneiroi_core::store::Location)],
+            ) -> Vec<(&wgpu::Buffer, oneiroi_core::store::Location)> {
+                of.iter()
+                    .map(|(page, location)| (page, *location))
+                    .collect()
             }
             let (red_constants, green_constants) = (constants(&red.1), constants(&green.1));
             let slices = [

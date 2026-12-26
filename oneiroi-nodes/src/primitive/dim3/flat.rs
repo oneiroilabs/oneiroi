@@ -50,7 +50,7 @@ impl Disk {
 impl DataType for Disk {
     const NAME: &'static str = "disk";
     const WGSL: &'static str = "Disk";
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("rotation", FieldType::Vec4),
@@ -166,7 +166,7 @@ impl Plane {
 impl DataType for Plane {
     const NAME: &'static str = "plane";
     const WGSL: &'static str = "Plane";
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("rotation", FieldType::Vec4),

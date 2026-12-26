@@ -35,17 +35,17 @@ a level, not once for each: with 256 fences and as many palaces that was 1024 wa
   level share a dispatch, whichever graph they are of: everything which is
   evaluated together is sorted together. The deepest graph says how many levels
   there are, and the others add none.
-- **Joins:** those between two batches share a dispatch too, unless a long one next
+- **Joins:** those between two work lists share a dispatch too, unless a long one next
   to many short ones would start more empty workgroups than another dispatch
   costs. Each had its own before. 256 fences, palaces and curves which change at
   once took 2859 dispatches, and 46 since.
-- **A batch without work still counts:** a join of a join has no nodes in between,
-  and a backend may run joins of one batch at the same time. wgpu hid this, as it
+- **A work list without work still counts:** a join of a join has no nodes in between,
+  and a backend may run joins of one list at the same time. wgpu hid this, as it
   puts a barrier between all dispatches. Others would read what is not there yet.
 - **Passes:** a level is one compute pass per stage. Kernels have stages where
-  one step reads what another wrote, like carrying the frame along a curve.
-- **Submits:** a flush is handed over once, after all of its batches. Joins
-  of the same depth run after the same batch, so many joins side by side do not
+  one reads what the one before wrote, like carrying the frame along a curve.
+- **Submits:** a flush is handed over once, after all of its work lists. Joins
+  of the same depth run after the same list, so many joins side by side do not
   split the work up.
 - **Small work stays on the CPU:** calls of a node whose inputs the CPU has run
   there if it is [done sooner](./cost.md). An edit of a fence of 10 pickets
@@ -71,11 +71,11 @@ barriers and timestamps. `GpuExecutor` does that with wgpu,
 - **The plan is data:** a level is a list of dispatches and one list of the
   words of all calls. A dispatch names its node and pass, not a pipeline.
   The backend looks up its own while it records.
-- **Steps:** a backend records the dispatches of a level step by step. Those of
-  one step may run at the same time, so there is one barrier for a step, as
+- **Rounds:** a backend records the dispatches of a level round by round. Those of
+  one round may run at the same time, so there is one barrier for a round, as
   AMD's RDNA guide advises (batch barriers).
 - **Tested without a GPU:** the tests of `device` have a backend of a hundred
-  lines, whose kernels read only what was there before their step.
+  lines, whose kernels read only what was there before their round.
 
 ## Pipelines
 

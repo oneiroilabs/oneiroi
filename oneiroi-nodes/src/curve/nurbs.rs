@@ -58,7 +58,7 @@ impl DataType for CurveSegment {
     const NAME: &'static str = "cubic_nurbs_segment";
     const WGSL: &'static str = "CurveSegment";
     /// A curve is all of its segments.
-    const PARTS: bool = true;
+    const COMPOSITE: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("coefficients", FieldType::Mat4),

@@ -23,7 +23,7 @@ together is the same as with wgpu. There is no wgpu in the plugin.
   device can bind: Godot does not tell what this one can.
 - **One compute list for a run.** Levels are only collected while the engine plans.
   At the end their calls are uploaded at once, and all dispatches are recorded
-  into one list, with one barrier for each step (RDNA Performance Guide: batch
+  into one list, with one barrier for each round (RDNA Performance Guide: batch
   barriers). A dispatch finds its calls through a push constant.
 - **Kernels compile on another thread.** Godot allows making shaders and pipelines
   from any thread. The CPU runs a node until its kernel is ready.

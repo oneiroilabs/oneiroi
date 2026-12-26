@@ -15,7 +15,7 @@ pub use draw::{
     ViewSlice,
 };
 pub use executor::{
-    DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, Placing,
+    DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, ProcessorChoice,
     compute_disabled,
 };
 pub use items::{

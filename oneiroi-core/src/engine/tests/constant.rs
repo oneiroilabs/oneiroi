@@ -1,4 +1,4 @@
-//! The constant part of a program, and folding it.
+//! The constants of a program, and folding them.
 
 use super::*;
 use crate::{
@@ -39,12 +39,12 @@ fn only_what_depends_on_a_parameter_derives_its_keys_again() {
         Some(&[18.0, 26.0, 34.0][..])
     );
     // The parameter `offset` is read by the last node only.
-    let statics = engine.statics.get(id).unwrap();
+    let constants = engine.constants.get(id).unwrap();
     assert_eq!(
         [0, 1].map(|param| engine.programs().get(id).param_ops(param).len()),
         [2, 1]
     );
-    assert_eq!(statics.dynamic_ops, [2, 3]);
+    assert_eq!(constants.dynamic_ops, [2, 3]);
 }
 
 #[test]
@@ -91,13 +91,13 @@ fn the_edge_of_the_constant_part_stays_for_as_long_as_the_program() {
     let id = engine.add_program(mostly_constant());
     let mut instance = engine.instantiate(id);
     assert_eq!(engine.evaluate([&mut instance]), 4);
-    // What the constant part ends in stays, what only it read goes:
+    // What the constants end in stays, what only it read goes:
     // `doubled` is an output and read by `shifted`, which is read by
     // what depends on `scale`. The values and the `2` are not needed
     // anymore once they ran. What was used in a frame stays for it.
     engine.end_frame(0);
     engine.end_frame(0);
-    let boundary = engine.statics.get(id).unwrap().constant_boundary.len();
+    let boundary = engine.constants.get(id).unwrap().constant_boundary.len();
     assert_eq!(boundary, 2);
     assert_eq!(engine.store().len(), boundary);
     assert_eq!(

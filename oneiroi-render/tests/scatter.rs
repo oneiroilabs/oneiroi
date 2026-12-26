@@ -12,7 +12,7 @@ use glam::{Affine3A, Vec3};
 use oneiroi_core::{
     material::{Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry},
-    store::Handle,
+    store::Location,
     types::{CopyRow, DataType},
 };
 use oneiroi_nodes::{
@@ -262,7 +262,7 @@ impl Scene {
             source,
             elements: (
                 &self.elements,
-                Handle {
+                Location {
                     page: 0,
                     offset: 0,
                     len: self.elements_len,
@@ -271,7 +271,7 @@ impl Scene {
             shape: CopiedShape {
                 elements: (
                     &self.shape,
-                    Handle {
+                    Location {
                         page: 0,
                         offset: 0,
                         len: self.shape_len,
@@ -279,7 +279,7 @@ impl Scene {
                 ),
                 groups: (
                     &self.offsets,
-                    Handle {
+                    Location {
                         page: 0,
                         offset: 0,
                         len: self.offsets_len,

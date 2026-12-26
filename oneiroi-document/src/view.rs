@@ -128,7 +128,7 @@ pub(crate) fn one_for_each_name(outputs: impl Iterator<Item = PortView>) -> Vec<
                     pin.ty = PinType::Unknown;
                 }
                 pin.cardinality = match output.ty {
-                    PinType::Exact(ty) if ty.parts => Cardinality::Grouped,
+                    PinType::Exact(ty) if ty.composite => Cardinality::Grouped,
                     _ => Cardinality::Many,
                 };
             }

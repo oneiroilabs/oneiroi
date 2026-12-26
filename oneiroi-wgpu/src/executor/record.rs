@@ -72,14 +72,14 @@ impl GpuExecutor {
         let start = self.plan.phases.start();
         let submitted = self.plan.phases.get("submit");
         let mut level = std::mem::take(&mut self.plan.level);
-        for step in level.steps() {
-            for dispatch in step {
+        for round in level.rounds() {
+            for dispatch in round {
                 let (start, end) = (dispatch.calls.start, dispatch.calls.end);
                 let calls = &level.calls()[start as usize..end as usize];
                 let pipeline = self.pipeline_of(dispatch.runs);
                 self.record_dispatch(dispatch, &pipeline, calls);
             }
-            // The next step, or the next level, reads what this one made.
+            // The next round, or the next level, reads what this one made.
             self.end_pass();
         }
         level.clear();

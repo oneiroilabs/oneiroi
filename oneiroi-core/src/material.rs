@@ -57,7 +57,7 @@ const fn lowered(name: &'static str, wgsl: &'static str, field: FieldType) -> Ty
         words: 1,
         scalar: Scalar::F32,
         layout: Layout::Value(field),
-        parts: false,
+        composite: false,
         prototype: None,
     }
 }

@@ -10,7 +10,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::types::DataType;
 use oneiroi_meta::{
     MetaRegistry,
-    gizmo::{Constraint, Edit, Gizmo, GizmoInputs, GizmoMeta, Guide, Handle, Point, Shape},
+    gizmo::{Constraint, Edit, Gizmo, GizmoInputs, GizmoMeta, Guide, Handle, HandleShape, Point},
 };
 
 use crate::{
@@ -103,7 +103,7 @@ fn points<T: Handled>(inputs: &GizmoInputs, port: &'static str, polygon: bool) -
             port,
             element,
             constraint: T::CONSTRAINT,
-            shape: Shape::Dot,
+            shape: HandleShape::Dot,
         })
         .collect();
     let guides = match polygon && at.len() > 1 {
@@ -159,7 +159,7 @@ fn circle(inputs: &GizmoInputs) -> Gizmo {
             port: "radius",
             element: 0,
             constraint: Constraint::Axis([1.0, 0.0, 0.0]),
-            shape: Shape::Dot,
+            shape: HandleShape::Dot,
         }],
         guides: vec![Guide::Circle {
             center: [0.0; 3],
@@ -189,7 +189,7 @@ fn rectangle(inputs: &GizmoInputs) -> Gizmo {
             port: "width",
             element: 0,
             constraint: Constraint::Plane([0.0, 0.0, 1.0]),
-            shape: Shape::Dot,
+            shape: HandleShape::Dot,
         }],
         guides: vec![Guide::Polyline(vec![
             [x, y, 0.0],
@@ -225,10 +225,10 @@ fn movers(port: &'static str, at: Vec3) -> impl Iterator<Item = Handle> {
         shape,
     };
     let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(point);
-    [handle(Constraint::Free, Shape::Dot)]
+    [handle(Constraint::Free, HandleShape::Dot)]
         .into_iter()
-        .chain(axes.map(|axis| handle(Constraint::Axis(axis), Shape::Arrow)))
-        .chain(axes.map(|normal| handle(Constraint::Plane(normal), Shape::Patch)))
+        .chain(axes.map(|axis| handle(Constraint::Axis(axis), HandleShape::Arrow)))
+        .chain(axes.map(|normal| handle(Constraint::Plane(normal), HandleShape::Patch)))
 }
 
 /// Moves, turns and scales a shape where it is put. Each ring turns around
@@ -259,7 +259,7 @@ fn transform(inputs: &GizmoInputs) -> Gizmo {
                 word,
                 value: degrees[word],
             },
-            shape: Shape::Ring,
+            shape: HandleShape::Ring,
         }));
     }
     if let Some(value) = number(inputs, "scale") {
@@ -268,7 +268,7 @@ fn transform(inputs: &GizmoInputs) -> Gizmo {
             port: "scale",
             element: 0,
             constraint: Constraint::Grow { word: 0, value },
-            shape: Shape::Rim,
+            shape: HandleShape::Rim,
         });
     }
     Gizmo {
@@ -302,7 +302,7 @@ fn arc(inputs: &GizmoInputs) -> Gizmo {
             word: 0,
             value,
         },
-        shape: Shape::Dot,
+        shape: HandleShape::Dot,
     };
     let middle = towards((start + end) * 0.5);
     let steps = 0..=48;
@@ -408,7 +408,7 @@ fn combine_xyz(inputs: &GizmoInputs) -> Gizmo {
             port: "x",
             element,
             constraint: Constraint::Free,
-            shape: Shape::Dot,
+            shape: HandleShape::Dot,
         })
         .collect();
     Gizmo {
@@ -462,7 +462,7 @@ fn along(port: &'static str, at: Vec3, axis: Vec3) -> Handle {
         port,
         element: 0,
         constraint: Constraint::Axis(point(axis)),
-        shape: Shape::Dot,
+        shape: HandleShape::Dot,
     }
 }
 
@@ -672,7 +672,7 @@ fn plane(inputs: &GizmoInputs) -> Gizmo {
             port: "width",
             element: 0,
             constraint: Constraint::Plane([0.0, 1.0, 0.0]),
-            shape: Shape::Dot,
+            shape: HandleShape::Dot,
         }],
         guides: vec![Guide::Polyline(vec![
             [x, 0.0, z],
@@ -958,7 +958,7 @@ mod tests {
         let rings: Vec<Handle> = (transform.show)(&inputs)
             .handles
             .into_iter()
-            .filter(|handle| handle.shape == Shape::Ring)
+            .filter(|handle| handle.shape == HandleShape::Ring)
             .collect();
         assert_eq!(rings.len(), 3);
         for (index, ring) in rings.iter().enumerate() {

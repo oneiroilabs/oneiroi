@@ -17,7 +17,7 @@ pub(super) fn of_work(store: &mut Store, work: &[Work]) {
         let output = item.outputs[0];
         // Nothing is nowhere, whatever its numbers say.
         let bounds = match store.get(output) {
-            Some(handle) if handle.len == 0 => Some(Bounds::EMPTY),
+            Some(location) if location.len == 0 => Some(Bounds::EMPTY),
             _ => rule(&Known {
                 ports: item.node.inputs,
                 store,
@@ -37,7 +37,7 @@ pub(super) fn of_parts(store: &mut Store, parts: &[ContentKey], whole: ContentKe
     for part in parts {
         match store.bounds(*part) {
             Some(bounds) => all = all.union(bounds),
-            None if store.get(*part).is_none_or(|handle| handle.len == 0) => {}
+            None if store.get(*part).is_none_or(|location| location.len == 0) => {}
             None => return,
         }
     }
