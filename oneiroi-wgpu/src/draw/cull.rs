@@ -76,7 +76,7 @@ pub(super) struct Culling {
 pub(super) enum Lists {
     /// Of those whose patches are looked at.
     Looked,
-    /// One for each grid as well, which take twice the places, see `visible.wgsl`.
+    /// One for each grid as well, which take twice the room, see `visible.wgsl`.
     Grids,
     /// The same, with the quads of the smallest ones behind them, see
     /// [`quads`](fn@oneiroi_shaders::quads).
@@ -92,7 +92,8 @@ impl Lists {
         }
     }
 
-    /// How many words they have for each reference: 2 for each place, and 4 for a quad.
+    /// How many words they have for each reference: 2 for each entry of a list, and 4 for
+    /// a quad.
     fn words(self) -> u64 {
         match self {
             Self::Looked => 2,

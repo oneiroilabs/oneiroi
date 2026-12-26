@@ -330,19 +330,19 @@ colour of their shape.
   which has few small references, that was half as many triangles again.
 - **Each quad is worked out once, for all of its corners.** Which point is seen, how long and
   how wide the quad is, and how far it is in front takes three loops over the 16 points and is
-  the same for its four corners. So a pass of compute after the look does it for every quad which
-  is drawn, and the vertex shader only reads the result. Before, four
+  the same for its four corners. So a compute pass does it for every quad which
+  is drawn, once the patches are sorted, and the vertex shader only reads the result. Before, four
   corners were four times the work.
 - **What is kept of a quad are 16 bytes:** which way it is long in the world, half its length
   and width with 14 bits each, the number of its point, and how far each corner is in front.
-  All lengths are parts of the length of the shape. That is off by less than a hundredth of a
-  pixel at 12 pixels. The place, the normal and the colour are worked out again from the row of the
+  All lengths are fractions of the length of the shape. That is off by less than a hundredth of a
+  pixel at 12 pixels. The position, the normal and the colour are worked out again from the row of the
   reference, which the vertex shader reads anyway: with them it was 48 bytes. The quads are
   behind the lists of visible references, so nothing more is bound.
 - **One shader for all shapes.** A quad needs only the row of its reference and what is known
   of the shape, not the shape itself. No type and no material waits for another pipeline.
-- **Nothing is dispatched for a view without quads,** and the look, which counts the quads,
-  writes how many threads the pass takes. The CPU never learns it.
+- **Nothing is dispatched for a view without quads,** and the pass which sorts the
+  patches writes how many workgroups it takes. The CPU never learns it.
 - **Not used** for shapes of more than 64 patches or of several groups, and not for
   values in many places, which would each need their own: all in Godot, and in Bevy those
   without [very many references](./bevy.md#very-many-references).

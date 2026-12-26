@@ -272,7 +272,7 @@ pub struct ShapeQuad {
     pub points: [[u32; 4]; QUAD_POINTS],
     /// Where each of `points` is, and how far its plane is from `center`, the way its normal
     /// points.
-    pub places: [[f32; 4]; QUAD_POINTS],
+    pub positions: [[f32; 4]; QUAD_POINTS],
     /// What is seen of it from [`QUAD_VIEWS`] by as many directions, a word for each,
     /// see [`Self::seen_from`].
     pub seen: [[u32; 4]; QUAD_SEEN],

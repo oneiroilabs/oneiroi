@@ -223,7 +223,7 @@ fn grid_steps(grid: u32) -> vec2<u32> {{
     return vec2<u32>(steps & 0xffffu, steps >> 16u);
 }}
 
-// How many patches each reference has places for.
+// How many patches each reference has room for.
 fn grid_slots() -> u32 {{
     return reference_args.slots;
 }}

@@ -100,7 +100,7 @@ pub(super) fn quad<S: Surface>(words: &[u32]) -> Option<ShapeQuad> {
             let [x, y, z] = cell.normal.to_array().map(f32::to_bits);
             [x, y, z, cell.at]
         }),
-        places: points.map(|cell| {
+        positions: points.map(|cell| {
             let plane = (cell.middle() - center).dot(cell.normal);
             cell.point.extend(plane).to_array()
         }),
@@ -388,9 +388,9 @@ mod tests {
             quad.through
         );
         assert!(
-            quad.places.iter().all(|place| place[3] == 0.0),
+            quad.positions.iter().all(|position| position[3] == 0.0),
             "all of it in one plane: {:?}",
-            quad.places
+            quad.positions
         );
         // All points together stand for all of it.
         let area = quad.axis[3] * QUAD_POINTS as f32;

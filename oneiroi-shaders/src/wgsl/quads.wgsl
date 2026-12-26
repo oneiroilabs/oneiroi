@@ -46,7 +46,7 @@ fn quad_facing(index: u32, looking: vec3<f32>) -> f32 {
     return -dot(bitcast<vec3<f32>>(shape_quad.points[index].xyz), looking);
 }
 
-// The quad of the reference at `place` of the lists. It leans like the axis of the shape and
+// The quad of the reference at `index` of the lists. It leans like the axis of the shape and
 // otherwise faces the camera, is as long as the shape seen from there and as wide as it takes to
 // cover as much. Its colour and normal are the
 // ones of one point of the shape, picked by the number of the reference among those which
@@ -56,9 +56,9 @@ fn quad_facing(index: u32, looking: vec3<f32>) -> f32 {
 // In the first word is the way it is long, in the world. In the second how long and how wide
 // half of it is, 14 bits each, and which point was picked: 0 for a quad which is not there. In
 // the last two how far behind the middle each corner is. All lengths are in `QUAD_REACH`.
-fn quad_of(place: u32) -> vec4<u32> {
-    let at = visible_references[VISIBLE_HEADER + place * 2u];
-    let size = bitcast<f32>(visible_references[VISIBLE_HEADER + place * 2u + 1u]);
+fn quad_of(index: u32) -> vec4<u32> {
+    let at = visible_references[VISIBLE_HEADER + index * 2u];
+    let size = bitcast<f32>(visible_references[VISIBLE_HEADER + index * 2u + 1u]);
     let row = reference_row(at);
     let number = select(at, row.first, reference_args.numbered != 0u);
     var t = row.transform;
@@ -137,7 +137,7 @@ fn quad_of(place: u32) -> vec4<u32> {
         // come out of a wall over its windows, so it is in the plane as well.
         let faces = quad_facing(picked, local);
         let toward = bitcast<vec3<f32>>(shape_quad.points[picked].xyz) * sign(faces);
-        let plane = shape_quad.places[picked].w * sign(faces) + shape_quad.across.w * saturate(2.0 - size);
+        let plane = shape_quad.positions[picked].w * sign(faces) + shape_quad.across.w * saturate(2.0 - size);
         let along = vec4<f32>(-1.0, 1.0, -1.0, 1.0);
         let over = vec4<f32>(-1.0, -1.0, 1.0, 1.0);
         let before = along * (dot(way, toward) * ends)
@@ -147,13 +147,13 @@ fn quad_of(place: u32) -> vec4<u32> {
         behind = max(along * deep - reach * scale, settled);
     }
 
-    let unit = 1.0 / (QUAD_REACH * half_length);
-    let half_size = vec2<u32>(saturate(vec2<f32>(ends, width) * unit) * QUAD_MOST + 0.5);
+    let over_full = 1.0 / (QUAD_REACH * half_length);
+    let half_size = vec2<u32>(saturate(vec2<f32>(ends, width) * over_full) * QUAD_MOST + 0.5);
     return vec4<u32>(
         pack2x16snorm(quad_flat(quat_rotate(t.rotation, way) * mirror)),
         half_size.x | half_size.y << 14u | picked << 28u,
-        pack2x16snorm(behind.xy * unit),
-        pack2x16snorm(behind.zw * unit),
+        pack2x16snorm(behind.xy * over_full),
+        pack2x16snorm(behind.zw * over_full),
     );
 }
 
@@ -167,15 +167,15 @@ fn quad_flat(way: vec3<f32>) -> vec2<f32> {
 // One invocation for each reference which is a quad.
 @compute @workgroup_size(64)
 fn cs_quads(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let index = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + lane;
+    let nth = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + lane;
     let references = visible_references[1];
-    if (index >= references) {
+    if (nth >= references) {
         return;
     }
     // Where the list of the first grid is, see `grid_patches`.
-    let place = reference_args.rows - references + index;
-    let quad = quad_of(place);
-    let at = quads_start() + place * 4u;
+    let index = reference_args.rows - references + nth;
+    let quad = quad_of(index);
+    let at = quads_start() + index * 4u;
     visible_references[at] = quad.x;
     visible_references[at + 1u] = quad.y;
     visible_references[at + 2u] = quad.z;
