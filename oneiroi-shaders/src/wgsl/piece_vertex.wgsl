@@ -8,7 +8,18 @@ fn piece_quotient(cell: u32, by: u32) -> u32 {
 // piece the first bit says across and the second along. The cells of a whole copy go on
 // from patch to patch, first along the longer side of each, where they share corners: the
 // second bit says along that side.
-fn piece_vertex(draw: u32, piece: u32, cell: u32, corner: u32) -> VertexOutput {
+//
+// The host projects it: `position` is where `model` puts it, and its normals `normals`, once it
+// is `settled` as seen from `eye`.
+fn piece_vertex(
+    draw: u32,
+    piece: u32,
+    cell: u32,
+    corner: u32,
+    model: mat4x4<f32>,
+    normals: mat3x3<f32>,
+    eye: vec4<f32>,
+) -> VertexOutput {
     let start = piece_texel(draw);
     let texel = PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS;
     let source = piece_texel(texel);
@@ -61,8 +72,19 @@ fn piece_vertex(draw: u32, piece: u32, cell: u32, corner: u32) -> VertexOutput {
     } else {
         uv = lod_uv(lod, levels, index);
     }
-    let point = sub_point(sub, uv);
+    // One evaluation or the other, never both: a pass which only writes depth needs no normal
+    // for the other copies, and it is most of what a vertex costs there.
+    var point: SurfacePoint;
     var out: VertexOutput;
+    if ((detail.x & PIECE_SETTLES) != 0u) {
+        point = sub_point(sub, uv);
+        let at = (model * vec4<f32>(point.position, 1.0)).xyz;
+        let origin = (model * vec4<f32>(place_point(element.world, element.transform.offset), 1.0)).xyz;
+        out.position = vec4<f32>(settled(at, normals * point.normal, origin, bitcast<f32>(copy.x), eye), 1.0);
+    } else {
+        point = sub_point(sub, uv);
+        out.position = model * vec4<f32>(point.position, 1.0);
+    }
     out.normal = point.normal;
     material_vertex(&out, sub.shape, sub_uv(sub, uv), point);
     return out;

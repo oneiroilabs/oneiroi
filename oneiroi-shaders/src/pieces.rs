@@ -10,7 +10,7 @@ use oneiroi_core::{
 
 use super::{
     LOD_BUCKETS, MAX_LOD_LEVEL,
-    draw::{DrawMaterial, Images, Looks, PLACE_ROWS, PLACE_ROWS_SQUARE, vertex_output},
+    draw::{DrawMaterial, Images, Looks, PLACE_ROWS, PLACE_ROWS_SQUARE, SETTLE, vertex_output},
     lod::{LOD_DRAW_BINDINGS, declare_subs},
 };
 
@@ -103,7 +103,8 @@ pub(super) const WORDS_AT: &str = "fn words_at(at: u32) -> u32 {
 /// They read `words_image`, an image of the words the elements are in, `piece_image`, and
 /// `places_image`, `rgba32float` and as wide: four texels for each
 /// [`Place`](super::Place), [`PLACES_ACROSS`] in a row, with the three rows of its world
-/// and then its growth.
+/// and then its growth, which material it has, and the lower and the upper half of the
+/// number its copies are counted from.
 #[derive(Debug, Clone)]
 pub struct PieceShader {
     pub hand_over: String,
@@ -124,6 +125,8 @@ const COPY_CELLS: u32 = {COPY_CELLS}u;
 const PIECE_ACROSS_SHIFT: u32 = 25u;
 const PIECE_ALONG_SHIFT: u32 = 28u;
 const PIECE_PATCHES: u32 = 0xffffffu;
+// Its copy is enlarged, and is to be `settled`.
+const PIECE_SETTLES: u32 = 1u << 31u;
 
 // Where the element of a piece is: the word its shape starts at, the one of the row of
 // its copy or `NO_ROWS`, how many times its size that is drawn at, and which copy it is
@@ -268,6 +271,7 @@ fn row_word(at: u32) -> u32 {
         textureLoad(places_image, texel + vec2<u32>(2u, 0u), 0),
     );
     let rest = textureLoad(places_image, texel + vec2<u32>(3u, 0u), 0);
+    number += u32(rest.z) + (u32(rest.w) << 16u);
     return Placed(shape, transform, world, rest.x, number, u32(rest.y));",
         match rows {
             PieceRows::Values => words(read_element(ty, "words", "row")),
@@ -296,6 +300,7 @@ fn piece_element(source: PieceSource, patch_index: u32, rows_each: u32) -> {elem
 {read}
 }}
 
+{SETTLE}
 {}",
         include_str!("wgsl/piece_vertex.wgsl")
     );

@@ -98,8 +98,9 @@ straight pieces.
 
 A host can say how long the device may take for a frame. While it takes longer, everything
 is drawn coarser than what can be seen, up to twice, and finer again once there is time. It
-is off unless a host sets it: *Frame rate* under the preview of the editor, and
-`Oneiroi::frame_budget` in Bevy.
+is off unless a host sets it: *Frame rate* under the preview of the editor,
+`Oneiroi::frame_budget` in Bevy, and the project setting `oneiroi/drawing/frame_budget_ms` in
+[Godot](./godot.md#a-budget-for-a-frame).
 
 - **It is one factor, the strain.** It divides the size of the view once more, like the
   scale of the window. So it moves all limits together, and no shader knows of it.
@@ -111,7 +112,7 @@ is off unless a host sets it: *Frame rate* under the preview of the editor, and
 - **It stays between 80 and 95% of the budget** and changes nothing in there, so it does not
   swing. It rises within a few frames, falls by one in a second, and one slow frame alone
   does nothing.
-- **Shadow maps keep their detail.** Shadows which change with the load are easy to see.
+- **Shadow maps keep their detail,** except in Godot. Shadows which change with the load are easy to see.
 - **The editor refines what stands still:** 150 ms after the last change it draws once more as
   fine as can be seen. That frame is not measured, and the next drag goes on with
   the strain of the last one.
@@ -157,7 +158,6 @@ What it can't do:
   alone is over the budget, everything of ours is drawn twice as coarse for little.
 - Detail comes back slowly on purpose. After a close look it was still 1.76 times coarser
   where the frame already had a third of its time left.
-- **Not in Godot yet.**
 - A budget much shorter than the time between frames draws coarser for nothing.
 - The picture depends on the speed of the machine. So nothing which has to look the same
   twice, such as a picture which is saved or a benchmark, should have one.
@@ -255,6 +255,17 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
   coming closer only adds some, which grow in. Nothing pops.
 - **At least one in 16 stays**, four times as large. Leaves used to vanish below
   a pixel and left bare trees. Now they do so at a quarter of the size.
+- **They grow around their middle.** Around their origin, what is far from it moved
+  away: the chimneys of a city floated above its roofs, as the origin of each is at the
+  ground. Values in many places, as in Bevy and Godot, still grow around their origin.
+- **In Godot they stay in the planes they are in at their own size.** Four times as large is also
+  four times as thick: bricks stuck out of their wall, covered the windows next to them and
+  shaded the wall. Now each point is pushed away from the camera, or from the sun in its shadow
+  maps, until its face is where it is without that (`settle.wgsl`). That is along the line of
+  sight, so nothing moves on the screen, and only what is hidden changes. It takes the normal of
+  each vertex, which is most of what one costs in the depth and shadow passes, so only shapes
+  thicker than a quarter of their length get it, like bricks, and of those only enlarged
+  copies. Leaves and twigs stick out of nothing. Our own [quads](#quads-for-the-smallest-copies) solve the same in another way.
 - **Which ones stay has nothing to do with their colour.** It once followed from the same
   number which Random per Instance gives a material with seed 0, so far away only copies
   with low numbers were left, and with them only some of the colours.
@@ -285,6 +296,19 @@ colour of their shape.
   went through the middle, flat to the camera. A brick is set into mortar up to a
   centimetre below its face, so from the side half of each quad was behind it, and walls were
   grey from afar.
+- **What is flat lies in the plane of the point it takes its colour from,** if that is
+  behind the front. The top of a slab inside of a house is behind the walls, while its
+  front is before them: in a city from above the stone bands of the floors covered a third
+  of the picture instead of a hundredth. How far in front of that plane a quad may be follows
+  from how thick the shape is against its width, so a brick stays in front of its mortar.
+  One which stands for many others lies in the plane as well, whatever it is: it is as wide
+  as several, and bricks came out of the wall over the windows of far houses.
+- **All of it is worked out as the shape is turned itself,** where its axes, points and
+  planes are known, and only the corner is turned into the world. The first version turned
+  each of them, and found the plane from the point the surface gave: 160 more vector
+  instructions and 2 more registers for each vertex, and forests and the city took 2.4 to
+  2.9% longer on an RX 7800 XT. Now there are fewer instructions than without the plane.
+  What is left is 0.5 to 0.6% in the forests, and 0.7 to 1.5% in the city.
 - **Its colour is the one of a single point.** The shape has 16 points spread over its
   area, and the number of the copy picks one of those which are seen. So nothing is
   averaged, no material needs a second shader, and the light is worked out as for any
@@ -297,7 +321,7 @@ colour of their shape.
   pixels.
 - **Quads for the sun are behind the shape.** They face the sun and not the camera, so
   they would stick out of the quads of the camera and shade half of each.
-- **640 bytes for each shape,** worked out when the shape changes, and uploaded then.
+- **720 bytes for each shape,** worked out when the shape changes, and uploaded then.
   That took 2 to 10 ms at first, which is a lot while someone drags a slider. Now
   it is about 1 ms on a slow machine: 32 pixels each way are enough to see what
   hides what, and the picture from behind is the one from the front.
@@ -395,8 +419,8 @@ for each place it is put**. This is for copies of anything, nothing asks what th
   camera's matrix and the normals of its planes are, and one divided by the rows of a
   block. RDNA 3 has no scalar unit for floats and no whole division, so every copy
   paid for both. See [what it took first](#tried-or-rejected).
-- **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. The editor and
-  [Bevy](./bevy.md#very-many-copies) do. Godot gets a row for each copy as ever.
+- **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. The editor,
+  [Bevy](./bevy.md#very-many-copies) and [Godot](./godot.md#drawing-surfaces) do.
 
 | Forest | Copies | A row for each | Places |
 |---|---:|---:|---:|
@@ -600,6 +624,8 @@ of what is said above about thinning out:
 - **Most of the frame was the flat caps of a brick,** see
   [one detail per copy](#one-detail-per-copy): 23.4 instead of 7.2 ms between the houses, and
   52.8 instead of 11.7 with a billion bricks, before any other change.
+- **From far above it is still greyer than it should be.** Few enlarged bricks stand for all,
+  at random places, so some of the mortar behind them shows.
 - **Elements are counted up to 2^32,** and stay there: a brick has 12 patches, so more than
   358 million of them have no true count, and are drawn all the same.
 
@@ -666,7 +692,11 @@ saves about 1 ms per frame in the meadow.
 | The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each copy gives the same average |
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
 | Quads as far in front as the shape is long | Nothing hides them, but bricks were drawn over the windows, which are two centimetres in front of them |
-| Quads in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall |
+| Quads of all shapes in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall. It is right for flat shapes and enlarged copies |
+| Enlarged copies no closer than the closest point of the shape at its own size | Even fewer bricks over windows, but far walls lost a quarter of theirs to the mortar behind them |
+| The normal of every vertex, for enlarged copies to stay in their planes in Godot | The shader for depth grew from 1554 to 2559 instructions, and the meadow took 6% longer on an RX 7800 XT, a forest 9%. Working it out again in a branch cost 22% where nearly all copies are enlarged |
+| Keeping only copies in their planes which are more than 1.5 times as large | 0.5% faster, and bricks were over some windows again |
+| Pulling the back of enlarged copies towards the sun, to the planes it is in | It came out in front of the wall and shaded it worse than before. The back is pushed away as far as the front |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
 | Thinning out from 3 or 4 pixels on, now that a copy is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
@@ -696,7 +726,6 @@ with `select` now.
 
 ## Next
 
-- **[Places](#places-of-a-block) in Godot.**
 - **Quads for values in many places,** as those of few copies in Bevy and all in Godot: a
   table with what is known of each shape instead of a uniform.
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they

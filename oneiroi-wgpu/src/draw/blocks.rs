@@ -386,16 +386,6 @@ impl BlockStep {
     }
 }
 
-/// How many copies a view keeps room for of a block of `rows` rows in `places` places:
-/// at most `most`, but for all where that is less.
-pub(super) fn room_for(places: u32, rows: u32, most: u32) -> u32 {
-    let chunks = BlockChunks::of(rows);
-    let units = u64::from(places) * u64::from(chunks.count);
-    // As `cs_fit` counts them if none is thinned out, with some room to spare.
-    let all = units * u64::from(chunks.rows) * 20 / 19 + 1;
-    all.min(u64::from(most)) as u32
-}
-
 /// How many units of `copied` there are, or are listed at most if its places are in places
 /// themselves: then it may be far more than a view has copies for. No more than
 /// [`MOST_SEEN`], which all take time while only those with small copies are thinned out.
@@ -508,7 +498,8 @@ impl DrawStage {
             outer_list: outer.as_ref().map_or(0, |&(.., list)| list),
             outer_room: outer.as_ref().map_or(0, |&(.., room, _)| room),
             opened: opened_at,
-            _padding: [0; 2],
+            opened_at: 0,
+            _padding: 0,
             _rest: [0; 3],
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);

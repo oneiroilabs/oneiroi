@@ -95,6 +95,10 @@ void fragment() { ALBEDO = texture(painting, at.xy).rgb; ROUGHNESS = 0.5; }"""
 		await scattered("far scattered spheres", FAR)
 	if asked("rings"):
 		await rings()
+	if asked("nested"):
+		await nested()
+	if asked("beneath"):
+		await beneath()
 	for graph in LOOK.keys().filter(asked):
 		var shown := show(graph)
 		var picture := await look(LOOK[graph][0], LOOK[graph][1])
@@ -228,6 +232,131 @@ func rings() -> void:
 	compare("rings", ours, without, expected, 0.05, 0.01)
 	node.queue_free()
 	await process_frame
+
+
+# Copies of copies have to look the same whether they are kept as places of a block or with
+# a row each, also of nodes which are turned, stretched and mirrored, and their shadows.
+func nested() -> void:
+	var ground := MeshInstance3D.new()
+	ground.mesh = QuadMesh.new()
+	ground.mesh.size = Vector2(6, 6)
+	ground.position.z = -1
+	view.add_child(ground)
+	var turned := Basis.from_euler(Vector3(0.4, 0.2, 0.3))
+	var places := [
+		Transform3D(Basis(), Vector3(0, 0.1, -0.3)),
+		Transform3D(turned * Basis.from_scale(Vector3(0.9, 1.6, 1.2)), Vector3(0.2, 0.1, -0.3)),
+		Transform3D(turned * Basis.from_scale(Vector3(-1.3, 1, 1.1)), Vector3(-0.1, 0.1, -0.3)),
+		# Small ones, which are thinned out.
+		Transform3D(Basis.from_scale(Vector3.ONE * 0.1), Vector3(0, 0.1, -0.3)),
+		Transform3D(turned * Basis.from_scale(Vector3(-0.1, 0.13, 0.12)), Vector3(0, 0.1, -0.3)),
+	]
+	for graph in ["wall", "chains"]:
+		var pictures := {}
+		for in_places in [false, true]:
+			ClassDB.class_call_static("OneiroiCheck", "restart", in_places)
+			var shown := show(graph)
+			await process_frame
+			var kept: Vector3i = ClassDB.class_call_static("OneiroiCheck", "kept", shown)
+			if kept != (Vector3i(0, 300, 300) if in_places else Vector3i(0, 0, 90000)):
+				fail("%s is kept in %s rows" % [graph, kept])
+			# Godot has other pipelines for what is mirrored, and leaves it out until they are
+			# compiled.
+			shown.transform = places[2]
+			await look(Vector3(0, 0, 6), Vector3.ZERO)
+			await create_timer(0.5).timeout
+			pictures[in_places] = []
+			for at in places:
+				shown.transform = at
+				pictures[in_places].append(await look(Vector3(0, 0, 6), Vector3.ZERO))
+				print(graph, " ", in_places, " ", shown.drawn())
+			shown.free()
+			await process_frame
+		for i in places.size():
+			var single: Image = pictures[false][i]
+			var ours: Image = pictures[true][i]
+			var small: bool = i >= 3 and graph == "wall"
+			var off := unlike(ours, single) if small else apart(ours, single)
+			var seen := unlike(single, pictures[false][7 - i]) if small else apart(single, pictures[false][(i + 1) % places.size()])
+			print("%s, place %d: %f off, %f from the next one" % [graph, i, off, seen])
+			if off > (0.05 if small else 0.1 * seen) or (not small and seen < 0.01):
+				ours.save_png("user://ours.png")
+				single.save_png("user://expected.png")
+				fail("%s looks different in places" % graph)
+	ground.queue_free()
+
+	# Of a billion only those below the camera are seen, which are as those of a small grid.
+	var lattices := []
+	for graph in ["lattice", "deep"]:
+		var shown := show(graph)
+		lattices.append(await look(Vector3(0.1, 3, 0.2), Vector3(0, 0, 0.1)))
+		print(graph, " ", shown.drawn())
+		if graph == "deep":
+			var kept: Vector3i = ClassDB.class_call_static("OneiroiCheck", "kept", shown)
+			if kept != Vector3i(1024, 16384, 64):
+				fail("deep is kept in %s rows" % kept)
+		shown.free()
+		await process_frame
+	var off := apart(lattices[1], lattices[0])
+	print("deep: %f off, covers %f" % [off, covered(lattices[0])])
+	if off > 0.01 or covered(lattices[0]) < 0.1:
+		lattices[1].save_png("user://ours.png")
+		lattices[0].save_png("user://expected.png")
+		fail("places in places look different")
+
+
+# Far copies which are enlarged, as they stand for others, stay as low as they are: a plate
+# right above them is neither covered nor in their shadow.
+func beneath() -> void:
+	var plate := MeshInstance3D.new()
+	plate.mesh = PlaneMesh.new()
+	plate.mesh.size = Vector2(16, 16)
+	plate.position.y = 0.14
+	view.add_child(plate)
+	var eye := Vector3(5, 50, 10)
+	var alone := await look(eye, Vector3.ZERO)
+	var shown := show("deep")
+	var ours := await look(eye, Vector3.ZERO)
+	# Within the plate, and beside it.
+	var inside := Rect2i(SIZE / 2 - Vector2i(35, 35), Vector2i(70, 70))
+	var beside := Rect2i(20, 100, 70, 70)
+	var other := [inside, beside].map(func(part: Rect2i):
+		return 1.0 - same(ours.get_region(part), alone.get_region(part)))
+	print("beneath: %f of the plate and %f beside it look different, %s" % [other[0], other[1], shown.drawn()])
+	# A few pixels, where the detail of a cone is coarse.
+	if other[0] > 0.01 or other[1] < 0.1:
+		ours.save_png("user://ours.png")
+		alone.save_png("user://expected.png")
+		fail("copies come out of what is above them")
+	shown.free()
+	plate.queue_free()
+	await process_frame
+
+
+# The part of the pixels which are alike in two pictures.
+func same(a: Image, b: Image) -> float:
+	var alike := 0
+	for y in a.get_height():
+		for x in a.get_width():
+			if absf(a.get_pixel(x, y).get_luminance() - b.get_pixel(x, y).get_luminance()) < 0.05:
+				alike += 1
+	return float(alike) / (a.get_width() * a.get_height())
+
+
+# How far apart the brightness of the parts of two pictures is at most.
+func unlike(a: Image, b: Image) -> float:
+	# Hundreds of copies each: others are left out in both.
+	const PART := 90
+	var most := 0.0
+	for y in range(0, SIZE.y - PART + 1, PART):
+		for x in range(0, SIZE.x - PART + 1, PART):
+			var sums := [a, b].map(func(picture: Image):
+				var sum := 0.0
+				for at in PART * PART:
+					sum += picture.get_pixel(x + at % PART, y + at / PART).get_luminance()
+				return sum / (PART * PART))
+			most = maxf(most, absf(sums[0] - sums[1]))
+	return most
 
 
 # Spheres of Godot, gray ones if no materials are given.

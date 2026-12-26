@@ -427,12 +427,18 @@ fn leaf() -> [NurbsPatch; 2] {
 /// A square of four fans around its middle, like a cap: each is flat, but far from a
 /// parallelogram.
 fn fans() -> [NurbsPatch; 4] {
+    fans_around(Vec3::ZERO)
+}
+
+fn fans_around(middle: Vec3) -> [NurbsPatch; 4] {
     let corners = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
         .map(|(x, y): (f32, f32)| Vec3::new(x, y, 0.0));
     std::array::from_fn(|side| {
         let (from, to) = (corners[side], corners[(side + 1) % 4]);
         let points = std::array::from_fn(|i| {
-            std::array::from_fn(|j| (from.lerp(to, j as f32 / 3.0) * (i as f32 / 3.0)).extend(1.0))
+            std::array::from_fn(|j| {
+                (middle + from.lerp(to, j as f32 / 3.0) * (i as f32 / 3.0)).extend(1.0)
+            })
         });
         NurbsPatch::new(points, [0.0, 1.0], [0.0, 1.0])
     })
@@ -720,6 +726,159 @@ fn quads_are_not_behind_what_their_shape_is_set_into() {
             (0.9..1.1).contains(&(quads / covered)),
             "{quads} instead of {covered}"
         );
+    }
+}
+
+/// Floors inside of a house: each is far larger than it is thick, so a quad in front of
+/// all of it would be in front of the wall as well.
+#[test]
+fn quads_of_flat_shapes_are_hidden_by_what_is_in_front_of_them() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape = [Plane::new(1.0, 1.0)];
+    let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&shape);
+    let copy = |rotation: Quat, scale: f32, offset: Vec3| {
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity::new(rotation, scale, offset);
+        row
+    };
+    // Level ones from right behind the wall, or behind where it would be.
+    let draw = |wall: f32| {
+        let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let mut rows = vec![copy(upright, wall, Vec3::ZERO)];
+        rows.extend((0..100 * 100).map(|index| {
+            let at = Vec2::new((index % 100) as f32, (index / 100) as f32) - 49.5;
+            copy(
+                Quat::IDENTITY,
+                1.0,
+                Vec3::new(at.x * 1.2, at.y * 0.5, -0.52),
+            )
+        }));
+        let mut scene = Scene::new(&device, &queue, drawable, &rows, shape.clone());
+        scene.material = FIRST_IS_BLUE.into();
+        scene.quads = true;
+        let view = Mat4::perspective_infinite_reverse_rh(0.7, WIDTH as f32 / HEIGHT as f32, 0.01)
+            * Mat4::look_at_rh(
+                Vec3::new(0.5, 0.6, 1.0).normalize() * 40.0,
+                Vec3::ZERO,
+                Vec3::Y,
+            );
+        let drawn = scene.draw(view, detail);
+        let red = drawn.pixels.iter().filter(|pixel| pixel[0] > 128).count();
+        red as f32 / drawn.pixels.len() as f32
+    };
+    let (open, hidden) = (draw(0.001), draw(400.0));
+    eprintln!("floors cover {open:.3}, behind a wall {hidden:.3}");
+    assert!(open > 0.3, "{open}");
+    // Corners of a quad reach a little beyond those of its shape.
+    assert!(hidden < 0.1 * open, "{hidden} of {open}");
+}
+
+/// Bricks a little behind a pane of glass: the ones which are enlarged once came out in
+/// front of it, by as much as they are thick, and covered the windows of far houses.
+#[test]
+fn enlarged_copies_do_not_come_through_what_is_in_front_of_them() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let half = Vec3::new(1.0, 0.3, 0.45);
+    let shape: Vec<NurbsPatch> = [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .flat_map(|normal| [normal, -normal])
+        .map(|normal| {
+            let (x, y) = normal.any_orthonormal_pair();
+            let points = std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    let at = Vec2::new(i as f32, j as f32) / 1.5 - 1.0;
+                    ((normal + x * at.x + y * at.y) * half).extend(1.0)
+                })
+            });
+            NurbsPatch::new(points, [0.0, 1.0], [0.0, 1.0])
+        })
+        .collect();
+    let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
+    let copy = |scale: f32, offset: Vec3| {
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity::new(Quat::IDENTITY, scale, offset);
+        row
+    };
+    let draw = |pane: f32| {
+        // The front of the pane is a tenth in front of those of the others.
+        let mut rows = vec![copy(pane, Vec3::Z * (0.1 - half.z * pane))];
+        rows.extend((0..200 * 200).map(|index| {
+            let at = Vec2::new((index % 200) as f32, (index / 200) as f32) - 99.5;
+            copy(1.0, Vec3::new(at.x * 2.1, at.y * 0.7, -half.z))
+        }));
+        let shape = bytemuck::pod_collect_to_vec(&shape);
+        let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+        scene.material = FIRST_IS_BLUE.into();
+        scene.quads = true;
+        let eye = Vec3::new(0.7, 0.4, 1.0).normalize() * 330.0;
+        let view = Mat4::perspective_infinite_reverse_rh(0.7, WIDTH as f32 / HEIGHT as f32, 0.01)
+            * Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
+        let drawn = scene.draw(view, detail);
+        let red = drawn.pixels.iter().filter(|pixel| pixel[0] > 128).count();
+        (red as f32 / drawn.pixels.len() as f32, drawn.triangles)
+    };
+    let ((open, drawn), (hidden, _)) = (draw(0.001), draw(1000.0));
+    eprintln!("bricks cover {open:.3} in {drawn} triangles, behind a pane {hidden:.3}");
+    assert!(drawn < 200 * 200, "only some are drawn, enlarged: {drawn}");
+    assert!(open > 0.2, "{open}");
+    // A quad faces the camera and the pane does not, so some corners still reach through.
+    assert!(hidden < 0.5 * open, "{hidden} of {open}");
+}
+
+/// A copy which is enlarged to stand for others stays where it is, however far its
+/// shape is from its origin. Chimneys once rose above their houses.
+#[test]
+fn enlarged_copies_stay_where_they_are() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let away = Vec3::new(3.0, 12.0, -5.0);
+    // The same squares in the same places, around their origin and far from it.
+    let draw = |middle: Vec3, quads: bool, distance: f32| {
+        let shape = fans_around(middle);
+        let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
+        let rows: Vec<CopyRow> = (0..120 * 120)
+            .map(|index| {
+                let at = Vec2::new((index % 120) as f32, (index / 120) as f32) - 59.5;
+                let rotation = Quat::from_rotation_z(index as f32);
+                let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+                let offset = (at * 5.0).extend(0.0) - rotation * middle;
+                row.transform = Similarity::new(rotation, 1.0, offset);
+                row
+            })
+            .collect();
+        let shape = bytemuck::pod_collect_to_vec(&shape);
+        let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+        scene.quads = quads;
+        let view = Mat4::perspective_infinite_reverse_rh(0.7, WIDTH as f32 / HEIGHT as f32, 0.01)
+            * Mat4::look_at_rh(Vec3::Z * distance, Vec3::ZERO, Vec3::Y);
+        scene.draw(view, detail)
+    };
+    for (quads, distance) in [(true, 900.0), (false, 900.0), (true, 3000.0)] {
+        let [near, far] = [Vec3::ZERO, away].map(|middle| draw(middle, quads, distance));
+        let drawn = near.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+        let pairs = near.pixels.iter().zip(&far.pixels);
+        let off = pairs
+            .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
+            .count();
+        eprintln!("quads {quads}, {distance} away: {off} of {drawn} pixels differ");
+        assert!(near.triangles < 120 * 120 * 4, "{}", near.triangles);
+        assert!(drawn > 500, "{drawn}");
+        assert!(off * 50 < drawn, "{off} of {drawn}");
     }
 }
 

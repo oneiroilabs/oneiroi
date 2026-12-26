@@ -6,15 +6,15 @@ use oneiroi_core::{
     types::{CopyRow, DataType},
 };
 use oneiroi_shaders::{
-    CLUSTER_COPIES, CopyArgs, Grids, Looks, MOST_SEEN, PLACE_WORDS, PLACED_VALUE_WORDS, eye_of,
-    share_of,
+    BlockChunks, CLUSTER_COPIES, CopyArgs, Grids, Looks, MOST_SEEN, PLACE_WORDS,
+    PLACED_VALUE_WORDS, eye_of, share_of,
 };
 
 use crate::images::ImageId;
 
 use super::{
     DrawStage,
-    blocks::{opened_places, room_for},
+    blocks::opened_places,
     bound::{bound, whole},
     clusters::CopiesKey,
     cull::Culling,
@@ -251,7 +251,7 @@ impl<'a> Copied<'a> {
                 (
                     CopiesAre::Blocks,
                     places.saturating_mul(block),
-                    room_for(places, block, most),
+                    BlockChunks::room(places, block, most),
                     start + inner * row_words,
                     start,
                     block,
@@ -380,8 +380,14 @@ impl DrawStage {
             full: (copied.in_groups == copied.slots * copied.group_count.max(1)) as u32,
             share: share_of(copied.rows_each),
             quads: grids.is_some_and(|grids| grids.quads) as u32,
-            _padding: [0; 3],
+            settles: 0,
+            _padding: [0; 2],
             eye: eye_of(preparing.view.view_projection),
+            middle: match (copied.quad, copied.spheres) {
+                (Some(quad), _) => quad.center,
+                (None, [sphere]) if sphere[3] >= 0.0 => *sphere,
+                _ => [0.0; 4],
+            },
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let rows = match copied.outer {

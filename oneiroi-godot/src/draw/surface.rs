@@ -17,6 +17,7 @@ use oneiroi::shaders::{
 };
 
 use super::{
+    blocks::{self, BlockRoom, BlockStep, Blocks},
     grid::Meshes,
     passes::Steps,
     scatter::{self, Scatter},
@@ -31,12 +32,23 @@ const MOST_SPLIT: u64 = 1 << 16;
 /// nothing reads, and there is no way around that. One in three dimensions has 48.
 pub(super) const MOST_PIECES: u64 = 1 << 18;
 
+/// How many copies of a block are drawn as a whole at most, for the camera and for the
+/// shadows: a wall of bricks is only closed if enough of them stay. Each takes 88 bytes, as
+/// nothing is kept of its patches.
+const MOST_WHOLE: [u32; 2] = [3 << 17, 3 << 16];
+
+/// How many patches of a block are looked at one by one at most.
+const MOST_LOOKED_AT: u32 = 1 << 16;
+
 /// How much a surface has room for.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Room {
     /// How many patches there are in all, seen or not.
     pub patches: u32,
     pub split: u32,
+    /// How many pieces there are besides, each a copy of a block as a whole. Others take
+    /// room of their patches.
+    pub whole: u32,
     /// How many copies there are.
     pub copies: u32,
     pub groups: u32,
@@ -44,6 +56,8 @@ pub(super) struct Room {
     pub scattered: bool,
     /// How many grids for whole copies its mesh has, see [`Meshes::grids`].
     pub grids: u32,
+    /// What it needs besides for copies which are places of a block.
+    pub block: Option<BlockRoom>,
 }
 
 impl Room {
@@ -57,10 +71,68 @@ impl Room {
         Self {
             patches: patches as u32,
             split: split as u32,
+            whole: 0,
             copies,
             groups,
             scattered: false,
             grids: 0,
+            block: None,
+        }
+    }
+
+    /// For copies which are places of a block, however many there are: `slots` patches
+    /// each. Most of the room is for whole copies if there are grids to draw them with, and
+    /// only a few have their patches looked at. Returns how many. `which` is 0 for the
+    /// camera and 1 for the shadows.
+    pub fn of_block(
+        block: &blocks::Block,
+        slots: u32,
+        splits: bool,
+        groups: u32,
+        grids: u32,
+        which: usize,
+    ) -> (Self, u32) {
+        let looked_at = |pieces: u32| (pieces / slots.max(1)).max(1);
+        let (most, looked_at) = match grids {
+            0 => {
+                let all = looked_at(MOST_PIECES as u32);
+                (all, all)
+            }
+            _ => {
+                let looked_at = looked_at(MOST_LOOKED_AT);
+                (MOST_WHOLE[which].max(looked_at), looked_at)
+            }
+        };
+        let needs = block.room(most);
+        let looked_at = looked_at.min(needs.copies);
+        let patches = u64::from(looked_at) * u64::from(slots);
+        let room = Self {
+            whole: match grids {
+                0 => 0,
+                _ => needs.copies,
+            },
+            grids,
+            block: Some(needs),
+            ..Self::new(patches, splits, needs.copies, groups)
+        };
+        (room, looked_at)
+    }
+
+    /// Some more of what may grow by a little, see [`BlockRoom::grown`].
+    pub fn grown(self) -> Self {
+        let Some(block) = self.block else {
+            return self;
+        };
+        let block = block.grown();
+        Self {
+            patches: self.patches.next_power_of_two().min(MOST_PIECES as u32),
+            whole: match self.whole {
+                0 => 0,
+                _ => block.copies,
+            },
+            copies: block.copies,
+            block: Some(block),
+            ..self
         }
     }
 
@@ -70,18 +142,30 @@ impl Room {
         let each = [
             (self.patches, room.patches),
             (self.split, room.split),
+            (self.whole, room.whole),
             (self.copies, room.copies),
             (self.groups, room.groups),
         ];
+        let blocks = match (&self.block, &room.block) {
+            (Some(has), Some(needs)) => has.fits(needs),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
         self.scattered == room.scattered
+            && blocks
             && self.grids >= room.grids
             && each
                 .iter()
                 .all(|(has, needs)| (*needs..=needs.saturating_mul(4)).contains(has))
     }
 
-    fn pieces(&self) -> u32 {
+    /// How many are looked at one by one.
+    fn looked_at(&self) -> u32 {
         self.patches + self.split
+    }
+
+    fn pieces(&self) -> u32 {
+        self.looked_at() + self.whole
     }
 }
 
@@ -123,6 +207,18 @@ pub(super) struct Surface {
     pub instance: Rid,
     commands: Rid,
     pub scatter: Option<Scatter>,
+    pub blocks: Option<Blocks>,
+}
+
+/// All that finds what of a surface is drawn.
+#[derive(Clone, Copy)]
+pub(super) struct Finds<'a> {
+    pub steps: &'a Steps,
+    pub cull: &'a Pass,
+    /// Makes its copies, if it does itself.
+    pub scatter: Option<&'a scatter::Passes>,
+    /// Culls its copies if they are places of a block.
+    pub blocks: Option<&'a blocks::Passes>,
 }
 
 pub(super) fn storage(rd: &mut Gd<RenderingDevice>, words: u64) -> Rid {
@@ -155,8 +251,8 @@ impl Surface {
         let pieces = room.pieces();
         let buffers = Buffers {
             args: rd.uniform_buffer_create(size_of::<LodArgs>() as u32),
-            records: storage(rd, u64::from(pieces) * LOD_RECORD_WORDS),
-            order: storage(rd, u64::from(pieces)),
+            records: storage(rd, u64::from(room.looked_at()) * LOD_RECORD_WORDS),
+            order: storage(rd, u64::from(room.looked_at())),
             state: storage(rd, LOD_STATE_WORDS),
             views: storage(rd, LOD_VIEWS_WORDS),
             dispatch: indirect(rd, LOD_VIEWS_WORDS),
@@ -203,6 +299,7 @@ impl Surface {
             instance,
             commands: server.multimesh_get_command_buffer_rd_rid(multimesh),
             scatter: room.scattered.then(|| Scatter::new(rd, room.copies)),
+            blocks: (room.block).map(|block| Blocks::new(rd, block, room.groups)),
         }
     }
 
@@ -264,15 +361,7 @@ impl Surface {
     }
 
     /// Binds everything, unless it still is. `table` says where the values are.
-    pub fn bind(
-        &mut self,
-        rd: &mut Gd<RenderingDevice>,
-        passes: &Steps,
-        cull: &Pass,
-        arena: Rid,
-        table: Rid,
-        scatter: Option<&scatter::Passes>,
-    ) {
+    pub fn bind(&mut self, rd: &mut Gd<RenderingDevice>, finds: Finds<'_>, arena: Rid, table: Rid) {
         if self.is_bound(arena, table) {
             return;
         }
@@ -308,8 +397,8 @@ impl Surface {
             &storage(4, buffers.work),
             &storage(5, table),
         ];
-        let culled = rd.uniform_set_create(&culling, cull.shader, 0);
-        if let (Some(scatter), Some(passes)) = (&mut self.scatter, scatter) {
+        let culled = rd.uniform_set_create(&culling, finds.cull.shader, 0);
+        if let (Some(scatter), Some(passes)) = (&mut self.scatter, finds.scatter) {
             let shared = scatter::Shared {
                 arena,
                 spheres: buffers.spheres,
@@ -318,11 +407,15 @@ impl Surface {
             };
             scatter.bind(rd, passes, &shared);
         }
+        if let (Some(blocks), Some(passes)) = (&mut self.blocks, finds.blocks) {
+            blocks.bind(rd, passes, arena, buffers.spheres, buffers.visible);
+        }
         self.bound = Some(Bound {
             arena,
             table,
             cull: culled,
-            sets: passes
+            sets: finds
+                .steps
                 .all()
                 .map(|pass| rd.uniform_set_create(&all, pass.shader, 0)),
         });
@@ -334,17 +427,60 @@ impl Surface {
         rd.compute_list_bind_uniform_set(list, bound.sets[at], 0);
     }
 
+    /// Whether it has anything to do in `step`.
+    pub fn has(&self, step: Step) -> bool {
+        match step {
+            Step::Clusters | Step::Chunks | Step::Groups => {
+                self.blocks.as_ref().is_some_and(Blocks::is_new)
+            }
+            Step::Elements | Step::CellsArgs | Step::Cells | Step::TilesArgs => {
+                self.scatter.is_some() || self.block_step(step).is_some()
+            }
+            Step::Spread => self.blocks.is_some(),
+            Step::Cull
+            | Step::SplitArgs
+            | Step::Split
+            | Step::SplitDone
+            | Step::Look
+            | Step::Buckets
+            | Step::Sort
+            | Step::Pieces => true,
+        }
+    }
+
+    /// What is done for a block in `step`.
+    fn block_step(&self, step: Step) -> Option<BlockStep> {
+        self.blocks.as_ref()?;
+        match step {
+            Step::Clusters => Some(BlockStep::Clusters),
+            Step::Chunks => Some(BlockStep::Chunks),
+            Step::Groups => Some(BlockStep::Groups),
+            Step::Elements => Some(BlockStep::Outer),
+            Step::Cells => Some(BlockStep::Open),
+            Step::TilesArgs => Some(BlockStep::Fit),
+            Step::Spread => Some(BlockStep::Spread),
+            Step::Cull => Some(BlockStep::Copies),
+            Step::CellsArgs
+            | Step::SplitArgs
+            | Step::Split
+            | Step::SplitDone
+            | Step::Look
+            | Step::Buckets
+            | Step::Sort
+            | Step::Pieces => None,
+        }
+    }
+
     /// Records step `step` of [`STEPS`]. All surfaces do the same one side by side,
     /// so there is one barrier for all of them.
-    pub fn record(
-        &self,
-        rd: &mut Gd<RenderingDevice>,
-        list: i64,
-        passes: &Steps,
-        cull: &Pass,
-        scatter: Option<&scatter::Passes>,
-        step: Step,
-    ) {
+    pub fn record(&self, rd: &mut Gd<RenderingDevice>, list: i64, finds: Finds<'_>, step: Step) {
+        if let (Some(blocks), Some(passes), Some(step)) =
+            (&self.blocks, finds.blocks, self.block_step(step))
+        {
+            blocks.record(rd, list, passes, step);
+            return;
+        }
+        let passes = finds.steps;
         let buffers = &self.buffers;
         let one = |rd: &mut Gd<RenderingDevice>, at| {
             self.run(rd, list, passes, at);
@@ -354,13 +490,14 @@ impl Surface {
             self.run(rd, list, passes, at);
             rd.compute_list_dispatch_indirect(list, buffers.dispatch, (words * 4) as u32);
         };
-        let made = self.scatter.as_ref().zip(scatter);
+        let made = self.scatter.as_ref().zip(finds.scatter);
         let make = |rd: &mut Gd<RenderingDevice>, at| {
             if let Some((scatter, passes)) = made {
                 scatter.record(rd, list, passes, at);
             }
         };
         match step {
+            Step::Clusters | Step::Chunks | Step::Groups | Step::Spread => {}
             Step::Elements => make(rd, 0),
             Step::CellsArgs => make(rd, 1),
             Step::Cells => make(rd, 2),
@@ -368,7 +505,7 @@ impl Surface {
             Step::Cull if made.is_some() => make(rd, 4),
             Step::Cull => {
                 let bound = self.bound.as_ref().expect("bound before");
-                rd.compute_list_bind_compute_pipeline(list, cull.pipeline);
+                rd.compute_list_bind_compute_pipeline(list, finds.cull.pipeline);
                 rd.compute_list_bind_uniform_set(list, bound.cull, 0);
                 let groups = self.room.copies.div_ceil(64);
                 rd.compute_list_dispatch(
@@ -404,6 +541,8 @@ impl Surface {
     pub fn copy_dispatches(&self, rd: &mut Gd<RenderingDevice>, before: Step) {
         let buffers = &self.buffers;
         let (from, to, at, words) = match before {
+            // The passes for blocks write where they are dispatched from.
+            Step::Clusters | Step::Spread => return,
             Step::Cells | Step::Cull => {
                 if let Some(scatter) = &self.scatter {
                     scatter.copy_dispatch(rd);
@@ -411,7 +550,16 @@ impl Surface {
                 return;
             }
             Step::Pieces => (buffers.work, buffers.work_dispatch, LOD_BUCKETS, 3),
-            _ => (buffers.views, buffers.dispatch, 0, LOD_VIEWS_WORDS),
+            Step::Split | Step::Look => (buffers.views, buffers.dispatch, 0, LOD_VIEWS_WORDS),
+            Step::Chunks
+            | Step::Groups
+            | Step::Elements
+            | Step::CellsArgs
+            | Step::TilesArgs
+            | Step::SplitArgs
+            | Step::SplitDone
+            | Step::Buckets
+            | Step::Sort => unreachable!("none of them is the first of `STEPS`"),
         };
         rd.buffer_copy(from, to, (at * 4) as u32, 0, (words * 4) as u32);
     }
@@ -432,6 +580,9 @@ impl Surface {
         self.texture.set_texture_rd_rid(Rid::Invalid);
         if let Some(scatter) = &mut self.scatter {
             scatter.free(rd);
+        }
+        if let Some(blocks) = &mut self.blocks {
+            blocks.free(rd);
         }
         let buffers = &self.buffers;
         let all = [
@@ -458,11 +609,18 @@ impl Surface {
 /// What finds the pieces of surfaces, one after the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
-    /// Makes copies on points, up to `Cull`, which it does as well.
+    /// What is around a block and its chunks, once.
+    Clusters,
+    Chunks,
+    Groups,
+    /// Makes copies on points, up to `Cull`, which it does as well. Those which are places
+    /// of a block are found beside it.
     Elements,
     CellsArgs,
     Cells,
     TilesArgs,
+    /// Only for places of a block.
+    Spread,
     Cull,
     SplitArgs,
     Split,
@@ -474,15 +632,20 @@ pub(super) enum Step {
 }
 
 /// The steps which go into one compute list each: what is dispatched from a buffer
-/// has to wait for the copy into it, which is no part of a list. The first
-/// [`ONLY_SCATTERED`] are for copies on points only.
-pub(super) const STEPS: [&[Step]; 6] = [
-    &[Step::Elements, Step::CellsArgs],
+/// has to wait for what writes it, which can't be in the same list. Those no surface
+/// [has](Surface::has) are left out.
+pub(super) const STEPS: [&[Step]; 7] = [
+    &[
+        Step::Clusters,
+        Step::Chunks,
+        Step::Groups,
+        Step::Elements,
+        Step::CellsArgs,
+    ],
     &[Step::Cells, Step::TilesArgs],
+    &[Step::Spread],
     &[Step::Cull, Step::SplitArgs],
     &[Step::Split, Step::SplitDone],
     &[Step::Look, Step::Buckets, Step::Sort],
     &[Step::Pieces],
 ];
-
-pub(super) const ONLY_SCATTERED: usize = 2;

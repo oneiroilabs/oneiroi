@@ -17,6 +17,7 @@ use oneiroi::{
 };
 
 use crate::{
+    budget::Budget,
     device::GodotExecutor,
     draw::{ShownId, SurfaceStage},
     library::OneiroiLibrary,
@@ -63,6 +64,7 @@ pub struct Runtime {
     follow: Callable,
     awaiting: bool,
     screen: Screen,
+    budget: Budget,
 }
 
 enum State {
@@ -84,7 +86,8 @@ fn tree() -> Gd<SceneTree> {
 }
 
 impl Runtime {
-    fn new() -> Result<Self, String> {
+    /// With copies kept as `places` of a block where that takes less, or a row for each.
+    fn new(places: bool) -> Result<Self, String> {
         let threads = ProjectSettings::singleton()
             .get_setting("rendering/driver/threads/thread_model")
             .try_to::<i64>();
@@ -95,7 +98,10 @@ impl Runtime {
         let Some(rd) = server.get_rendering_device() else {
             return Err("only the renderers Forward+ and Mobile can draw graphs".into());
         };
-        let mut registry = NodeRegistry::new();
+        let mut registry = match places {
+            true => NodeRegistry::with_places(),
+            false => NodeRegistry::new(),
+        };
         nodes::register(&mut registry);
         let mut executor = GodotExecutor::new(rd);
         executor.compile_in_background(registry.iter());
@@ -118,7 +124,26 @@ impl Runtime {
             }),
             awaiting: false,
             screen: Screen::default(),
+            budget: Budget::default(),
         })
+    }
+
+    fn start(places: bool) -> State {
+        match Self::new(places) {
+            Ok(runtime) => State::Running(Box::new(runtime)),
+            Err(error) => {
+                godot_error!("oneiroi: {error}");
+                State::Unable
+            }
+        }
+    }
+
+    /// Starts anew while nothing is shown, to compare both ways to keep copies.
+    #[cfg(feature = "check")]
+    pub fn restart(places: bool) {
+        Self::stop();
+        let state = Self::start(places);
+        STATE.set(state);
     }
 
     /// Calls `run` with the runtime, which is there from the first time on. `None`
@@ -126,13 +151,7 @@ impl Runtime {
     pub fn with<R>(run: impl FnOnce(&mut Self) -> R) -> Option<R> {
         STATE.with_borrow_mut(|state| {
             if let State::Idle = state {
-                *state = match Self::new() {
-                    Ok(runtime) => State::Running(Box::new(runtime)),
-                    Err(error) => {
-                        godot_error!("oneiroi: {error}");
-                        State::Unable
-                    }
-                };
+                *state = Self::start(true);
             }
             match state {
                 State::Running(runtime) => Some(run(runtime)),
@@ -321,7 +340,7 @@ impl Runtime {
         let Some((camera, viewport)) = self.camera() else {
             return;
         };
-        let area = self.screen.area(&viewport);
+        let area = self.screen.area(&viewport) / self.budget.strain(&viewport);
         self.stage.prepare(self.engine.executor(), &camera, area);
         if !self.awaiting && Godot::singleton().is_editor_hint() && !self.stage.is_ready_to_pick() {
             self.follow();
@@ -361,6 +380,13 @@ impl Runtime {
             let (node, at) = hit.map_or((0, Vector3::ZERO), |(node, at)| (node.to_i64(), at));
             found.call_deferred(&[node.to_variant(), at.to_variant()]);
         });
+    }
+
+    /// See [`SurfaceStage::kept`].
+    #[cfg(feature = "check")]
+    pub fn kept(&self, node: InstanceId) -> [u32; 3] {
+        let shown = self.shown.get(&node);
+        shown.map_or([0; 3], |shown| self.stage.kept(shown.id))
     }
 
     /// See [`SurfaceStage::drawn`].

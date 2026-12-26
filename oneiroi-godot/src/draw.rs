@@ -1,5 +1,6 @@
 //! Draws what graphs make with the light, the shadows and the passes of Godot.
 
+mod blocks;
 mod grid;
 mod group;
 mod images;
@@ -37,11 +38,15 @@ use self::{
     lines::Lines,
     passes::Passes,
     pick::Picker,
-    surface::{ONLY_SCATTERED, STEPS},
+    surface::{Finds, STEPS, Step},
     value::{Summaries, Value},
     words::Words,
 };
 use crate::device::{GodotExecutor, pipelines::Pass};
+
+/// The timestamps before and after our passes, as the visual profiler of Godot shows them.
+pub const DETAIL: &str = "Oneiroi Detail";
+pub const END: &str = "Oneiroi End";
 
 /// How far a surface may be off on screen, in pixels, and what casts shadows: those have
 /// soft edges.
@@ -63,6 +68,8 @@ pub struct SurfaceStage {
     picker: Picker,
     /// By the name of the type, `None` where Godot refused them.
     passes: HashMap<&'static str, Option<Passes>>,
+    /// Of copies which are places of a block, once there are some.
+    blocks: Option<Option<[blocks::Passes; 2]>>,
     /// What makes copies on points, by the name of the type those are spread over.
     scatters: HashMap<&'static str, Option<[scatter::Passes; 2]>>,
     /// Copies the constants of materials.
@@ -112,6 +119,7 @@ impl SurfaceStage {
             grids: Meshes::default(),
             words: Words::new(&mut rd)?,
             cull: passes::culling(&mut rd)?,
+            blocks: None,
             gather: looks::gather(&mut rd)?,
             images: Images::default(),
             picker: Picker::default(),
@@ -187,6 +195,9 @@ impl SurfaceStage {
             if !self.can_draw(&drawable, item.source.as_ref(), material) {
                 continue;
             }
+            if value::total(item, store).places > 0 && !self.can_cull_blocks() {
+                continue;
+            }
             for texture in material.iter().flat_map(|material| &material.textures) {
                 self.images.ask(&texture.path);
             }
@@ -234,6 +245,16 @@ impl SurfaceStage {
             && [false, true]
                 .into_iter()
                 .all(|shadows| self.shader(drawable, rows, material, shadows).is_some())
+    }
+
+    /// Makes the passes for copies which are places of a block, once somebody has some.
+    fn can_cull_blocks(&mut self) -> bool {
+        let made = self.blocks.get_or_insert_with(|| {
+            blocks::passes(&mut self.rd)
+                .inspect_err(|error| godot_error!("oneiroi: {error}"))
+                .ok()
+        });
+        made.is_some()
     }
 
     /// `None` for lines which can't be drawn, which is said once.
@@ -450,46 +471,50 @@ impl SurfaceStage {
             let Some(passes) = &self.passes[group.likeness.shader.ty] else {
                 continue;
             };
-            let scatter = group
-                .likeness
+            let likeness = &group.likeness;
+            let scatter = likeness
                 .source
                 .and_then(|source| self.scatters[source].as_ref());
-            group.look(rd, &view, passes, &self.cull, scatter, arena, |surface| {
-                seen.push(surface)
+            let blocks = self.blocks.as_ref().and_then(Option::as_ref);
+            let blocks = blocks.filter(|_| likeness.block);
+            let steps = [&passes.camera, &passes.shadows];
+            let finds = [0, 1].map(|at| Finds {
+                steps: steps[at],
+                cull: &self.cull[at],
+                scatter: scatter.map(|passes| &passes[at]),
+                blocks: blocks.map(|passes| &passes[at]),
             });
+            group.look(rd, &view, finds, arena, |surface| seen.push(surface));
         }
         if seen.is_empty() && self.words.is_empty() {
             return;
         }
         // As the visual profiler of Godot shows it.
-        rd.capture_timestamp("Oneiroi Detail");
-        let first = match seen.iter().any(|seen| seen.scatter.is_some()) {
-            true => 0,
-            false => ONLY_SCATTERED,
-        };
-        for (at, steps) in STEPS.into_iter().enumerate().skip(first) {
-            if at > first {
-                for seen in &seen {
-                    seen.surface.copy_dispatches(rd, steps[0]);
-                }
+        rd.capture_timestamp(DETAIL);
+        for (at, steps) in STEPS.into_iter().enumerate() {
+            // Those which only find what is around a block once are most often not needed.
+            let has = |step: &&Step| seen.iter().any(|seen| seen.surface.has(**step));
+            let steps: Vec<Step> = steps.iter().filter(has).copied().collect();
+            if steps.is_empty() && self.words.is_empty() {
+                continue;
+            }
+            for seen in &seen {
+                seen.surface.copy_dispatches(rd, STEPS[at][0]);
             }
             let list = rd.compute_list_begin();
-            if at == first {
-                self.words.record(rd, list);
-            }
+            self.words.record(rd, list);
             for (index, step) in steps.iter().enumerate() {
                 if index > 0 {
                     // RDNA Performance Guide: one for all surfaces together.
                     rd.compute_list_add_barrier(list);
                 }
                 for seen in &seen {
-                    seen.surface
-                        .record(rd, list, seen.steps, seen.cull, seen.scatter, *step);
+                    seen.surface.record(rd, list, seen.finds, *step);
                 }
             }
             rd.compute_list_end();
         }
-        rd.capture_timestamp("Oneiroi End");
+        rd.capture_timestamp(END);
         for group in &self.groups {
             group.draw_again();
         }
@@ -534,6 +559,24 @@ impl SurfaceStage {
             .pick(&mut self.rd, &self.groups, &seen, words, point, found);
     }
 
+    /// How many rows the copies `id` shows first are kept in: places which others are in,
+    /// places of a block, and the rows of the block. For checks only.
+    #[cfg(feature = "check")]
+    pub fn kept(&self, id: ShownId) -> [u32; 3] {
+        let shown = &self.shown[&id];
+        let lines = shown.lines.iter().map(Lines::value);
+        let ready = shown
+            .values
+            .iter()
+            .chain(lines)
+            .find_map(|value| value.ready.as_ref());
+        let rows = |ready: &value::Ready| match &ready.block {
+            Some(block) => block.kept(),
+            None => [0, 0, ready.rows.map_or(0, |(_, rows)| rows)],
+        };
+        ready.map_or([0; 3], rows)
+    }
+
     /// How many pieces and whole copies the camera sees of everything `id` shows and what is
     /// drawn with it, how many triangles they are, and then both for the shadows. Waits for the device: for checks only.
     #[cfg(feature = "check")]
@@ -568,7 +611,9 @@ impl Drop for SurfaceStage {
             .flatten()
             .flatten()
             .copied();
-        for pass in passes.chain(scatters).chain(self.cull).chain([self.gather]) {
+        let blocks = self.blocks.iter().flatten().flat_map(blocks::each);
+        let passes = passes.chain(scatters).chain(blocks);
+        for pass in passes.chain(self.cull).chain([self.gather]) {
             self.rd.free_rid(pass.shader);
         }
     }

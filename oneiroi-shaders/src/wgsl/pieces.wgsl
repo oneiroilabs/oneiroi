@@ -155,6 +155,7 @@ fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     // The levels of its grid: the detail is rounded below, which may be another one.
     let bits = sub
         | select(0u, LOD_MIRRORED, mirrored)
+        | select(0u, PIECE_SETTLES, copy_args.settles != 0u && source.size > 1.0)
         | (levels.y << PIECE_ACROSS_SHIFT)
         | (levels.x << PIECE_ALONG_SHIFT);
     let texel = PIECE_WIDTH + piece * PIECE_TEXELS;

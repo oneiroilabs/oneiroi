@@ -193,7 +193,7 @@ pub fn spatial(
     };
     Ok(format!(
         "shader_type spatial;
-render_mode {faces}, diffuse_burley{light};
+render_mode {faces}, skip_vertex_transform, diffuse_burley{light};
 
 uniform usampler2D {WORDS} : filter_nearest, repeat_disable;
 uniform usampler2D {PIECES} : filter_nearest, repeat_disable;
@@ -213,10 +213,17 @@ void vertex() {{
     // Which draw it is comes from the mesh: with D3D12 an instance does not know at which
     // one its draw starts.
     uvec3 at = uvec3(VERTEX + 0.5);
-    VertexOutput point = piece_vertex(at.z, uint(INSTANCE_ID), at.x, at.y);
-    VERTEX = point.world;
-    NORMAL = point.normal;
-    at_world = (MODEL_MATRIX * vec4(point.world, 1.0)).xyz;
+    // The camera, or in shadow maps the sun, which has no perspective.
+    vec4 eye = PROJECTION_MATRIX[3][3] == 0.0
+        ? vec4(INV_VIEW_MATRIX[3].xyz, 1.0)
+        : vec4(INV_VIEW_MATRIX[2].xyz, 0.0);
+    VertexOutput point = piece_vertex(
+        at.z, uint(INSTANCE_ID), at.x, at.y, MODEL_MATRIX, MODEL_NORMAL_MATRIX, eye);
+    // Godot is not to put it anywhere, see `skip_vertex_transform`: it would do so where the
+    // surface is itself, and there the camera is another one for each vertex.
+    VERTEX = (VIEW_MATRIX * point.position).xyz;
+    NORMAL = (VIEW_MATRIX * vec4(MODEL_NORMAL_MATRIX * point.normal, 0.0)).xyz;
+    at_world = point.position.xyz;
     at_rest = point.rest;
     at_rest_normal = point.rest_normal;
     at_uv = point.uv;
@@ -284,9 +291,13 @@ fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {
 // Only so that both are used.
 @fragment
 fn fs_main(@location(0) @interpolate(flat) at: vec4<u32>) -> @location(0) vec4<f32> {{
-    let point = piece_vertex(at.x, at.y, at.z, at.w);
+    let eye = vec4<f32>(at);
+    let model = mat4x4<f32>(eye, eye, eye, eye);
+    let normals = mat3x3<f32>(eye.xyz, eye.xyz, eye.xyz);
+    let point = piece_vertex(at.x, at.y, at.z, at.w, model, normals, eye);
     var input: MaterialInput;
-    input.world_position = point.world + point.normal + point.rest + point.rest_normal + point.origin;
+    input.world_position =
+        point.position.xyz + point.world + point.normal + point.rest + point.rest_normal + point.origin;
     input.uv_meters = vec3<f32>(point.uv, f32(point.instance + point.look));
     input.surface_uv = vec3<f32>(point.meters, 0.0);
     return vec4<f32>(material(input).base_color, 1.0);
