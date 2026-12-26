@@ -43,6 +43,10 @@ use self::{
 };
 use crate::device::{GodotExecutor, pipelines::Pass};
 
+/// The timestamps before and after our passes, as the visual profiler of Godot shows them.
+pub const DETAIL: &str = "Oneiroi Detail";
+pub const END: &str = "Oneiroi End";
+
 /// How far a surface may be off on screen, in pixels, and what casts shadows: those have
 /// soft edges.
 const ERRORS: [f32; 2] = [0.5, 1.0];
@@ -461,8 +465,7 @@ impl SurfaceStage {
         if seen.is_empty() && self.words.is_empty() {
             return;
         }
-        // As the visual profiler of Godot shows it.
-        rd.capture_timestamp("Oneiroi Detail");
+        rd.capture_timestamp(DETAIL);
         let first = match seen.iter().any(|seen| seen.scatter.is_some()) {
             true => 0,
             false => ONLY_SCATTERED,
@@ -489,7 +492,7 @@ impl SurfaceStage {
             }
             rd.compute_list_end();
         }
-        rd.capture_timestamp("Oneiroi End");
+        rd.capture_timestamp(END);
         for group in &self.groups {
             group.draw_again();
         }

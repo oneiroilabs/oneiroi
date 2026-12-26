@@ -1,11 +1,11 @@
 extends SceneTree
 # Times one scene and prints medians in ms, for the same spheres, camera and
 # sun as `light_bench` of oneiroi-bevy. For benchmarks/godot.md.
-#   Godot --path check --gpu-profile --disable-vsync --script bench.gd -- <scene> <who> <count> <shadows|sun> <still|moving|nodes> [picture.png]
+#   Godot --path check --gpu-profile --disable-vsync --script bench.gd -- <scene> <who> <count> <shadows|sun> <still|moving|nodes> [picture.png] [budget=<ms>]
 # scene: sphere, colored (each in a color of its own), fence, palace or meadow. who: ours (an OneiroiInstance each), meshes
 # (a MeshInstance3D each, spheres only) or none (what Godot needs without them). moving:
 # the camera does a little, so the detail is found anew in every frame. nodes: all of
-# them do.
+# them do. budget: what a frame may take, see Design > Godot in the book.
 
 const FRAMES := 300
 const WARM_SECONDS := 4.0
@@ -18,7 +18,12 @@ func color_of(index: int) -> Color:
 	return Color.from_hsv(fmod(index * 0.618, 1.0), 0.6, 0.8)
 
 func _init():
-	var a = OS.get_cmdline_user_args()
+	var a := []
+	var budget := 0.0
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("budget="): budget = float(arg.trim_prefix("budget="))
+		else: a.append(arg)
+	ProjectSettings.set_setting("oneiroi/drawing/frame_budget_ms", budget)
 	var count := int(a[2])
 	var side := ceilf(sqrt(count))
 	var spacing := {"sphere": 2.5, "colored": 2.5, "fence": 6.0, "palace": 60.0, "meadow": 60.0}[a[0]] as float
@@ -112,6 +117,8 @@ func _init():
 		add.call("cpu setup", RenderingServer.get_frame_setup_time_cpu())
 		add.call("cpu viewport", RenderingServer.viewport_get_measured_render_time_cpu(rid))
 		add.call("gpu viewport", RenderingServer.viewport_get_measured_render_time_gpu(rid))
+		var stamps := rd.get_captured_timestamps_count()
+		if stamps: add.call("gpu whole", (rd.get_captured_timestamp_gpu_time(stamps - 1) - rd.get_captured_timestamp_gpu_time(0)) / 1e6)
 		var sums := {}
 		for i in rd.get_captured_timestamps_count() - 1:
 			var name := rd.get_captured_timestamp_name(i).strip_edges()
@@ -124,6 +131,9 @@ func _init():
 		while found[what].size() < FRAMES: found[what].append(0.0)
 		var m := median(found[what])
 		if m > 0.03 or not what.begins_with("gpu:"): print("BENCH   %s: %.3f" % [what, m])
+	if budget > 0.0:
+		var late: int = found["gpu whole"].filter(func(took): return took > budget).size()
+		print("BENCH   budget %.2f ms, %d of %d frames took longer" % [budget, late, FRAMES])
 	print("BENCH   draws %d, triangles %d" % [RenderingServer.viewport_get_render_info(rid, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME), RenderingServer.viewport_get_render_info(rid, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)])
 	var pieces := Vector4i.ZERO
 	# Those which look alike are drawn as one, and each counts all of them.

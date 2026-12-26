@@ -1,5 +1,6 @@
 //! Oneiroi in Godot.
 
+mod budget;
 #[cfg(feature = "check")]
 mod check;
 pub mod device;
@@ -30,6 +31,7 @@ unsafe impl ExtensionLibrary for Oneiroi {
         // Before the main scene is loaded, which can have libraries in it.
         if stage == InitStage::Scene {
             FORMATS.set(Some(Formats::register()));
+            budget::register();
         }
     }
 

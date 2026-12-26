@@ -17,6 +17,7 @@ use oneiroi::{
 };
 
 use crate::{
+    budget::Budget,
     device::GodotExecutor,
     draw::{ShownId, SurfaceStage},
     library::OneiroiLibrary,
@@ -63,6 +64,7 @@ pub struct Runtime {
     follow: Callable,
     awaiting: bool,
     screen: Screen,
+    budget: Budget,
 }
 
 enum State {
@@ -118,6 +120,7 @@ impl Runtime {
             }),
             awaiting: false,
             screen: Screen::default(),
+            budget: Budget::default(),
         })
     }
 
@@ -321,7 +324,7 @@ impl Runtime {
         let Some((camera, viewport)) = self.camera() else {
             return;
         };
-        let area = self.screen.area(&viewport);
+        let area = self.screen.area(&viewport) / self.budget.strain(&viewport);
         self.stage.prepare(self.engine.executor(), &camera, area);
         if !self.awaiting && Godot::singleton().is_editor_hint() && !self.stage.is_ready_to_pick() {
             self.follow();
