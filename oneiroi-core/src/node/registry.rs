@@ -288,6 +288,13 @@ impl ShapeQuad {
         packed
     }
 
+    /// How thick the shape is against its length: 1 for a ball or a cube, 0 for a sheet.
+    pub fn thickness(&self) -> f32 {
+        let [across, through] =
+            [self.across, self.through].map(|[x, y, z, _]| glam::Vec3::new(x, y, z).length());
+        across.min(through) / self.center[3]
+    }
+
     /// From direction `node`: which of the points are not behind another part of the
     /// shape, a bit for each. Then how much of the area which faces there is not.
     pub fn seen_from(&self, node: usize) -> (u16, f32) {

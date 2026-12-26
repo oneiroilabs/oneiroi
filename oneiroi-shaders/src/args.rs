@@ -80,7 +80,10 @@ pub struct CopyArgs {
     /// Not zero if the first of the grids is a single quad for each copy instead, see
     /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
     pub quads: u32,
-    pub _padding: [u32; 3],
+    /// Not zero if copies which are enlarged are to stay in the planes of their surfaces, see
+    /// `settle.wgsl`: only for what is drawn in [pieces](super::draw_pieces).
+    pub settles: u32,
+    pub _padding: [u32; 2],
     /// Where it is looked at from, see [`eye_of`](crate::eye_of).
     pub eye: [f32; 4],
     /// The middle of the shape, which stays where it is when a copy is enlarged to stand
@@ -254,11 +257,18 @@ pub struct BlockArgs {
     /// How many places there is room for in the rows of the view, which those of the block
     /// are behind.
     pub opened: u32,
+    /// The word those start at in the table of a view which draws in pieces, see
+    /// [`cull_blocks_in_pieces`](super::cull_blocks_in_pieces).
+    pub opened_at: u32,
     /// What is in a uniform itself starts at a multiple of 16 bytes.
-    pub _padding: [u32; 2],
+    pub _padding: u32,
     pub chunks: BlockChunks,
     pub _rest: [u32; 3],
 }
+
+/// [`BlockArgs::outer_offset`] of places which are in no others, for
+/// [`cull_blocks_in_pieces`](super::cull_blocks_in_pieces).
+pub const NO_OUTER: u32 = u32::MAX;
 
 /// How a block of copies is cut into chunks, which [`cull_blocks`](super::cull_blocks)
 /// looks at first, and in which order the copies of one are thinned out.
@@ -296,6 +306,16 @@ impl BlockChunks {
             step,
             step_back,
         }
+    }
+
+    /// How many copies a view keeps room for of a block of `rows` rows in `places` places:
+    /// at most `most`, but for all where that is less.
+    pub fn room(places: u32, rows: u32, most: u32) -> u32 {
+        let chunks = Self::of(rows);
+        let units = u64::from(places) * u64::from(chunks.count);
+        // As `cs_fit` counts them if none is thinned out, with some room to spare.
+        let all = units * u64::from(chunks.rows) * 20 / 19 + 1;
+        all.min(u64::from(most)) as u32
     }
 }
 

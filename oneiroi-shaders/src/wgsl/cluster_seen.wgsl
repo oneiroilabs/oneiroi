@@ -9,8 +9,8 @@ struct ClusterSeen {
 const NOT_IN_A_CLUSTER: ClusterSeen = ClusterSeen(true, 3e38);
 
 fn cluster_seen(cluster: Cluster) -> ClusterSeen {
-    let at = sight_of(cluster.center);
-    if (cluster.radius < 0.0 || outside(at, cluster.radius)) {
+{seen}
+    if (cluster.radius < 0.0 || {unseen}) {
         return ClusterSeen(false, 0.0);
     }
     // As large as the largest one would be where the nearest one could be.

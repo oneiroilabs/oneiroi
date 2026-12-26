@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use oneiroi_core::{
     node::{Drawable, Topology},
-    wgsl::{ROTATE_WGSL, ShaderError, declare, read_element, validate},
+    wgsl::{ROTATE_WGSL, SIMILARITY_WGSL, ShaderError, declare, read_element, validate},
 };
 
 use super::pieces::{PIECE_WIDTH, WORDS_AT};
@@ -17,11 +17,15 @@ use super::pieces::{PIECE_WIDTH, WORDS_AT};
 /// where element `index` of all copies is at `u`, with `w = 0` if there is none: groups may
 /// differ in how many they have. It works all of it out of the elements, which are in
 /// `words_image` like those of [pieces](super::draw_pieces), so nothing has to run before a
-/// draw. `LineValue` has five words:
+/// draw. `LineValue` has these words:
 ///
 /// - the ones the elements, the rows of the copies and the offsets of the groups start at,
 ///   [`NO_LINE_ROWS`] for what is no copies, or not in groups,
-/// - how many elements the longest group has, and how many there are in all.
+/// - how many elements the longest group has, and how many there are in all,
+/// - of copies which are [places of a block](oneiroi_core::types::CopyTotal::places) how many
+///   rows the block has, which `rows` are those of then, and 0 of others,
+/// - the word its places start at and how many there are, and the one those start at which
+///   all of them are in, [`NO_LINE_ROWS`] if they are in none.
 pub fn draw_lines(drawable: &Drawable) -> Result<String, ShaderError> {
     let ty = &drawable.ty;
     let shape = ty.prototype.filter(|_| drawable.scatter.is_none());
@@ -45,6 +49,8 @@ pub fn draw_lines(drawable: &Drawable) -> Result<String, ShaderError> {
 const PIECE_WIDTH: u32 = {PIECE_WIDTH}u;
 const NO_ROWS: u32 = {NO_LINE_ROWS}u;
 
+{SIMILARITY_WGSL}
+
 {WORDS_AT}
 {}
 
@@ -54,6 +60,15 @@ struct LineValue {{
     groups: u32,
     slots: u32,
     elements: u32,
+    block: u32,
+    places: u32,
+    inner: u32,
+    outer: u32,
+}}
+
+fn line_row(at: u32) -> {row_ty} {{
+    let row = at;
+    return {row};
 }}
 
 fn line_vertex(value: LineValue, index: u32, u: f32) -> vec4<f32> {{
@@ -61,9 +76,22 @@ fn line_vertex(value: LineValue, index: u32, u: f32) -> vec4<f32> {{
     var end = value.elements;
     var transform = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
     if (value.rows != NO_ROWS) {{
-        let row = value.rows + index / value.slots * {row_words}u;
-        let copy = {row};
+        var which = index / value.slots;
+        var place = 0u;
+        if (value.block != 0u) {{
+            place = which / value.block;
+            which = which % value.block;
+        }}
+        let copy = line_row(value.rows + which * {row_words}u);
         transform = copy.transform;
+        if (value.block != 0u) {{
+            let inner = line_row(value.places + place % value.inner * {row_words}u);
+            transform = similarity_then(inner.transform, transform);
+            if (value.outer != NO_ROWS) {{
+                let outer = line_row(value.outer + place / value.inner * {row_words}u);
+                transform = similarity_then(outer.transform, transform);
+            }}
+        }}
         at = index % value.slots;
         if (value.groups != NO_ROWS) {{
             at += words_at(value.groups + copy.group);
@@ -78,6 +106,7 @@ fn line_vertex(value: LineValue, index: u32, u: f32) -> vec4<f32> {{
     return vec4<f32>(quat_rotate(transform.rotation, position) * transform.scale + transform.offset, 1.0);
 }}",
         drawable.wgsl.trim(),
+        row_ty = ty.wgsl,
         row_words = ty.words,
         row = words(read_element(ty, "words", "row")),
         shape_words = shape.words,

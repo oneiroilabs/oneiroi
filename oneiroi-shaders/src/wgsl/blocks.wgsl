@@ -35,6 +35,9 @@ struct Work {
     list: array<u32>,
 }
 
+// What stands for a unit which there is no room for.
+const NO_ENTRY: u32 = 0xffffffffu;
+
 // Of a group which is made of the first copies in the order of `ranks`.
 const FAR: u32 = 0x80000000u;
 
@@ -208,6 +211,9 @@ fn cs_spread(
     var count = min((copies + CLUSTER_COPIES - 1u) / CLUSTER_COPIES, clusters_each);
     let turn = turn_of(unit);
     let known_by = unit_entry(unit);
+    if (known_by == NO_ENTRY) {
+        return;
+    }
     var loose = copies % CLUSTER_COPIES;
     if (loose > MOST_LOOSE || (count == clusters_each && count > 1u)) {
         loose = 0u;

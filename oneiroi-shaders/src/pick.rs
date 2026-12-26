@@ -19,13 +19,14 @@ pub struct PickArgs {
     clip_from_group: [[f32; 4]; 4],
     first: u32,
     front: u32,
-    _pad: [u32; 2],
+    apart: u32,
+    _pad: u32,
 }
 
 impl PickArgs {
     /// What is at `ndc` for a camera, with the hits of the places from `first` on.
-    /// `front` if only the front is seen.
-    pub fn new(clip_from_group: Mat4, ndc: Vec2, first: u32, front: bool) -> Self {
+    /// `front` if only the front is seen, `apart` if every place has a hit of its own.
+    pub fn new(clip_from_group: Mat4, ndc: Vec2, first: u32, front: bool, apart: bool) -> Self {
         let to_middle = Mat4::from_cols(
             glam::Vec4::X,
             glam::Vec4::Y,
@@ -40,7 +41,8 @@ impl PickArgs {
                 (true, false) => 1,
                 (true, true) => 2,
             },
-            _pad: [0; 2],
+            apart: apart as u32,
+            _pad: 0,
         }
     }
 }
