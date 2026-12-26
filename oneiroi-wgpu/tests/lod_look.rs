@@ -14,9 +14,9 @@ use glam::{Mat4, Vec2, Vec3};
 use oneiroi_core::node::NodeRegistry;
 use oneiroi_nodes::{
     curve::TubePatch,
-    instance::Placeable,
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Plane, PrimitivePose, Sphere, Torus},
+    reference::Placeable,
     surface::Surface,
 };
 use oneiroi_shaders::{

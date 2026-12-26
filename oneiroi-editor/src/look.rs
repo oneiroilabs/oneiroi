@@ -106,8 +106,8 @@ mod tests {
     fn a_shape_made_of_parts_is_one() {
         use oneiroi_nodes::{
             curve::{Pose, nurbs::CurveSegment},
-            instance::Shape,
             primitive::Circle,
+            reference::Shape,
         };
 
         // The segments of a curve are one curve, with offsets a list of them.

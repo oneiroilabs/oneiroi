@@ -85,7 +85,7 @@ The editor draws a socket by its items:
 
 4. **Many shapes are asked for.**
 
-   - Instance on Points puts one shape (or a list of them) onto each point.
+   - Reference on Points puts one shape (or a list of them) onto each point.
      Points are poses, and plain vectors become poses on their own (the new
      conversion **Points to Poses**), so a shape can go onto any vectors.
    - A graph used as a node can run for each element of an input. That makes
@@ -113,7 +113,7 @@ to read it:
   runs once for all links which need the same one. Those which only links use
   are not in the palette.
 - **A node with several inputs of any type** may take each of them and still not
-  all together, like Instance on Points with references on the points of a surface.
+  all together, like Reference on Points with references on the points of a surface.
   Then one of the inputs is converted, the first for which that helps.
 - **A number measured from a shape is no count.** Whole numbers say how many
   there are of something, which the CPU has to know. A number which comes from
@@ -148,7 +148,7 @@ length of an input already says the same.
 | To Curve | `shape`: a shape or a list | as many curves |
 | Points to Frames | `points`: a list | a frame per point |
 | Mesh | `surface`: one or a list | one mesh |
-| Instance on Points | `points`: a list; `shape`: one or a list | the references |
+| Reference on Points | `points`: a list; `shape`: one or a list | the references |
 | Numbers, Vectors, Math, Combine XYZ | lists | a list, one item for one item |
 
 ## The batches
@@ -189,7 +189,7 @@ runs fewer nodes than before.
 - A list linked to an input that takes one item is an error now. Before, such
   an input took the list.
 - Saved graphs which typed a list into such an input need one value per node
-  instead. To get several shapes, link a list of points into Instance on Points.
+  instead. To get several shapes, link a list of points into Reference on Points.
 - The single nodes counted their version up, so no result of the old ones is
   mistaken for theirs.
 

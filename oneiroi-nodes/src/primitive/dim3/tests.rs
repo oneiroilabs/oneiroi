@@ -2,8 +2,8 @@ use glam::{Quat, Vec2, Vec3};
 
 use super::*;
 use crate::{
-    instance::{Placeable, Placement},
     nurbs_surface::NurbsPatch,
+    reference::{Placeable, Placement},
     surface::{Surface, stretch},
 };
 

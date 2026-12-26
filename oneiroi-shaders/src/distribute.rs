@@ -49,7 +49,7 @@ pub fn probe_distribute(drawable: &Drawable) -> Result<String, ShaderError> {
     if ty.prototype.is_some() {
         return Err(ShaderError::Invalid {
             node: ty.name,
-            message: "points are spread over instances by their shape".into(),
+            message: "points are spread over references by their shape".into(),
         });
     }
     let mut wgsl = String::new();

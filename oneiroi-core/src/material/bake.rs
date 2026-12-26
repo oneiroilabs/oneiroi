@@ -334,8 +334,8 @@ pub fn bake_plan(
                 | ShadedInput::Normal
                 | ShadedInput::RestNormal
                 | ShadedInput::Part
-                | ShadedInput::Instance
-                | ShadedInput::InstancePosition,
+                | ShadedInput::Reference
+                | ShadedInput::ReferencePosition,
             ) => (only(false, false, true), Fineness::UNKNOWN),
             Expr::Value(_) => (
                 Reads::default(),

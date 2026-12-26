@@ -45,7 +45,7 @@ pub use {
     torus::TORUS_META,
 };
 
-use crate::instance::{Placement, quat_from_basis};
+use crate::reference::{Placement, quat_from_basis};
 
 /// Where a primitive is: turned about its origin by `rotation`, and then
 /// moved to `origin`. Its size is part of the primitive.

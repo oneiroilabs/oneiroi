@@ -16,8 +16,8 @@ use oneiroi_core::{
 use oneiroi_graph::{Context, Graph, Input, Node, NodeId, NodeKind};
 use oneiroi_nodes::{
     curve::TRANSLATE,
-    instance::{INSTANCE, TRANSFORM},
     primitive::CIRCLE,
+    reference::{REFERENCE, TRANSFORM},
     value::{F32, VEC3},
 };
 
@@ -122,8 +122,8 @@ impl Copied {
 /// How a node puts a shape somewhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Placing {
-    /// It makes instances of what is linked to `shape`.
-    Instances,
+    /// It makes references to what is linked to `shape`.
+    References,
     /// It moves a curve by its `offset`.
     Offset,
 }
@@ -135,7 +135,7 @@ fn placing(node: &Node, port: &str) -> Option<Placing> {
     };
     let is = |known: &str| id == known;
     match port {
-        "shape" if is(TRANSFORM.id) || is(INSTANCE.id) => Some(Placing::Instances),
+        "shape" if is(TRANSFORM.id) || is(REFERENCE.id) => Some(Placing::References),
         "segments" if is(TRANSLATE.id) => Some(Placing::Offset),
         _ => None,
     }
@@ -311,7 +311,7 @@ impl<H: Host> Document<H> {
                 continue;
             };
             let (reader, output) = match how {
-                Placing::Instances => {
+                Placing::References => {
                     let copy = copied.graph.add_node(node.kind.clone());
                     let shape = *shape.get_or_insert_with(|| copied.graph.add(CIRCLE.id));
                     copied.graph.connect(shape, "circle", copy, port).ok()?;
@@ -341,7 +341,7 @@ impl<H: Host> Document<H> {
         for (index, how) in steps.into_iter().enumerate() {
             let words = read.get(index)?.as_deref()?;
             let step: Similarity = match how {
-                Placing::Instances => bytemuck::pod_read_unaligned(bytemuck::cast_slice(words)),
+                Placing::References => bytemuck::pod_read_unaligned(bytemuck::cast_slice(words)),
                 Placing::Offset => {
                     let offset: Vec3 = bytemuck::pod_read_unaligned(bytemuck::cast_slice(words));
                     Similarity::new(Quat::IDENTITY, 1.0, offset)

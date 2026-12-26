@@ -11,9 +11,9 @@ use glam::{Mat3, Quat, Vec2, Vec3};
 use oneiroi_core::node::NodeRegistry;
 use oneiroi_nodes::{
     curve::{SweptPatch, TubePatch},
-    instance::{Placeable, Placement},
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
+    reference::{Placeable, Placement},
     surface::Surface,
 };
 use oneiroi_shaders::probe_surface;

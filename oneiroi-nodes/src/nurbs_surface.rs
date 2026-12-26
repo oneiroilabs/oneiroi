@@ -14,7 +14,7 @@ use oneiroi_core::{
 use crate::{
     bounds,
     curve::{nurbs::CurveSegment, shapes::beziers_to_curve},
-    instance::{Placeable, Placement, Shape, register_placeable},
+    reference::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
 
@@ -206,7 +206,7 @@ fn lerp(range: [f32; 2], t: f32) -> f32 {
 impl Shape for NurbsPatch {
     const REFERENCES: TypeInfo =
         TypeInfo::references("instances<nurbs_patch>", &<NurbsPatch as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "NURBS surface instances";
+    const REFERENCES_LABEL: &'static str = "NURBS surface references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         let (curves, offsets) = crate::curve::example_curves(&[4, 5]);
@@ -229,7 +229,7 @@ impl Placeable for NurbsPatch {
         NurbsPatch::placed(self, place)
     }
 
-    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+    const REALIZE_WGSL: &'static str = crate::reference::realize_wgsl!(
         without_curves "
 alias Shape = NurbsPatch;
 

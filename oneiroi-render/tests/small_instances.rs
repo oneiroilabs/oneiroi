@@ -18,9 +18,9 @@ use oneiroi_core::{
 };
 use oneiroi_nodes::{
     curve::{PatchKind, SweepSpan, TubePatch, nurbs::CurveSegment},
-    instance::{Placement, Shape},
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Plane, PrimitivePose, Sphere, Torus},
+    reference::{Placement, Shape},
     surface::Surface,
 };
 use oneiroi_render::Renderer;
@@ -58,7 +58,7 @@ fn material(input: MaterialInput) -> MaterialSurface {
 /// The first reference is blue, and all others are red.
 const FIRST_IS_BLUE: &str = "
 fn material(input: MaterialInput) -> MaterialSurface {
-    let color = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), input.instance != 0u);
+    let color = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), input.reference != 0u);
     return MaterialSurface(color, 1.0, 0.5, 0.0, 1.0, 0.0, vec3<f32>(0.0), 1.0);
 }
 ";
@@ -1175,7 +1175,7 @@ fn random_material(registry: &NodeRegistry, seed: u32) -> String {
     format!(
         "{}
 fn material(input: MaterialInput) -> MaterialSurface {{
-    let color = vec3<f32>(material_random(input.instance, {seed}u), 0.0, 1.0);
+    let color = vec3<f32>(material_random(input.reference, {seed}u), 0.0, 1.0);
     return MaterialSurface(color, 1.0, 0.5, 0.0, 1.0, 0.0, vec3<f32>(0.0), 1.0);
 }}
 ",

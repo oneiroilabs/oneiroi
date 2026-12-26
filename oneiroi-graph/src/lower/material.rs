@@ -90,7 +90,7 @@ impl Lowerer<'_> {
     }
 
     /// `material` if a value made of one of type `from` is still of the
-    /// same shape, like instances of it or the shape copied out of them.
+    /// same shape, like references to it or the shape copied out of them.
     pub(super) fn kept(
         &self,
         material: Option<MaterialId>,

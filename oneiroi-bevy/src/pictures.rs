@@ -34,8 +34,8 @@ use oneiroi::{
     node::NodeRegistry,
     nodes::{
         curve::Pose,
-        instance::{self, INSTANCE},
         primitive::dim3::{self, SPHERE},
+        reference::{self, REFERENCE},
         surface, with_defaults,
     },
     program::{ProgramBuilder, ProgramId},
@@ -140,7 +140,7 @@ impl Studio {
         // Only what is drawn here, or every shader there is gets compiled.
         registry.register(&SPHERE);
         surface::register_surface::<dim3::Sphere>(&mut registry);
-        instance::register_shape::<dim3::Sphere>(&mut registry);
+        reference::register_shape::<dim3::Sphere>(&mut registry);
         studio.oneiroi().registry = registry;
         // As round as the finest mesh.
         studio.oneiroi().coarseness = 0.1;
@@ -722,7 +722,7 @@ fn follow_references(mut studio: Studio) {
         });
         let points = b.constant(&points);
         let registry = oneiroi.registry();
-        let references = with_defaults(&mut b, registry, &INSTANCE, &[points, sphere]).unwrap()[0];
+        let references = with_defaults(&mut b, registry, &REFERENCE, &[points, sphere]).unwrap()[0];
         b.output("references", references);
         oneiroi.add_program(b.finish())
     };
@@ -1308,10 +1308,10 @@ fn trees_are_drawn_at_once() {
         }
         graph.set(points, "count", count).unwrap();
         let leaf = colored(&mut graph, radius, color);
-        let leaves = graph.add(INSTANCE.id);
+        let leaves = graph.add(REFERENCE.id);
         graph.connect(points, "points", leaves, "points").unwrap();
         graph.connect(leaf, "shape", leaves, "shape").unwrap();
-        let align = instance::Align::Position as u32;
+        let align = reference::Align::Position as u32;
         graph.set(leaves, "align", align).unwrap();
         graph.add_output("leaves", leaves, "instances").unwrap();
         add_graph(&mut studio.oneiroi(), &graph)
@@ -1429,14 +1429,14 @@ fn places_of_a_block_are_drawn_like_their_references() {
     let mut shape = (set, "shape");
     for half in [Vec3::new(75.0, 0.0, 8.0), Vec3::new(3.0, 75.0, 0.0)] {
         let points = line(&mut graph, half);
-        let references = graph.add(INSTANCE.id);
+        let references = graph.add(REFERENCE.id);
         graph
             .connect(points, "points", references, "points")
             .unwrap();
         graph
             .connect(shape.0, shape.1, references, "shape")
             .unwrap();
-        let align = instance::Align::Position as u32;
+        let align = reference::Align::Position as u32;
         graph.set(references, "align", align).unwrap();
         shape = (references, "instances");
     }
@@ -1544,7 +1544,7 @@ fn references_on_distributed_points_are_drawn() {
     graph.connect(ground, "shape", points, "shape").unwrap();
     graph.set(points, "density", 4.0f32).unwrap();
     let bead = colored(&mut graph, 0.1, [0.9, 0.0, 0.0]);
-    let beads = graph.add(INSTANCE.id);
+    let beads = graph.add(REFERENCE.id);
     graph.connect(points, "points", beads, "points").unwrap();
     graph.connect(bead, "shape", beads, "shape").unwrap();
     graph.add_output("beads", beads, "instances").unwrap();

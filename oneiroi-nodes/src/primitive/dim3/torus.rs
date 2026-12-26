@@ -8,7 +8,7 @@ use oneiroi_core::{
 
 use super::{PrimitivePose, corners, turn};
 use crate::{
-    instance::{Placeable, Placement, Shape, register_placeable},
+    reference::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
 
@@ -122,7 +122,7 @@ impl Surface for Torus {
 impl Shape for Torus {
     const REFERENCES: TypeInfo =
         TypeInfo::references("instances<torus>", &<Torus as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Torus instances";
+    const REFERENCES_LABEL: &'static str = "Torus references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(
@@ -141,7 +141,7 @@ impl Placeable for Torus {
         }
     }
 
-    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+    const REALIZE_WGSL: &'static str = crate::reference::realize_wgsl!(
         primitive "
 alias Shape = Torus;
 

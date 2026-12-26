@@ -1234,7 +1234,7 @@ fn material_place(out: ptr<function, VertexOutput>, position: vec3<f32>) {{}}
         "    @location(3) world: vec3<f32>,
     @location(4) rest: vec3<f32>,
     @location(5) uv: vec2<f32>,
-    @location(6) @interpolate(flat) instance: u32,
+    @location(6) @interpolate(flat) reference: u32,
     @location(7) @interpolate(flat) origin: vec3<f32>,
     @location(8) rest_normal: vec3<f32>,
     @location(9) meters: vec2<f32>,
@@ -1263,7 +1263,7 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
     (*out).rest = quat_rotate(turned_back, position - t.offset) / t.scale;
     // Scaling by a negative number turns the normal around as well.
     (*out).rest_normal = quat_rotate(turned_back, normal) * t.scale;
-    (*out).instance = shape.number;
+    (*out).reference = shape.number;
 }}
 ",
                 match placed {
@@ -1286,7 +1286,7 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
             ),
             None => "    (*out).rest = point.position;
     (*out).rest_normal = point.normal;
-    (*out).instance = 0u;
+    (*out).reference = 0u;
     (*out).origin = vec3<f32>(0.0);
 }
 "
@@ -1358,8 +1358,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
     pixel.surface_uv = vec3<f32>(input.uv, 0.0);
     pixel.uv_meters = vec3<f32>(input.meters, 0.0);
     pixel.part = 0.0;
-    pixel.instance = input.instance;
-    pixel.instance_position = vec4<f32>(input.origin, 1.0) * args.world;
+    pixel.reference = input.reference;
+    pixel.reference_position = vec4<f32>(input.origin, 1.0) * args.world;
 {before}    let surface = material(pixel);
 {discard}{shade}
 }}",
@@ -1385,8 +1385,8 @@ fn fs_depth(input: VertexOutput) {{
     pixel.surface_uv = vec3<f32>(input.uv, 0.0);
     pixel.uv_meters = vec3<f32>(input.meters, 0.0);
     pixel.part = 0.0;
-    pixel.instance = input.instance;
-    pixel.instance_position = vec4<f32>(input.origin, 1.0) * args.world;
+    pixel.reference = input.reference;
+    pixel.reference_position = vec4<f32>(input.origin, 1.0) * args.world;
     let surface = material(pixel);
 {discard}}}"
         );

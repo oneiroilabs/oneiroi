@@ -861,7 +861,7 @@ impl PreviewPipeline {
             ..*view
         });
 
-        // What is known of the shapes of instances, which the GPU culls them
+        // What is known of the shapes of references, which the GPU culls them
         // with.
         {
             let _span = crate::profile::span("views.shape_summary");
