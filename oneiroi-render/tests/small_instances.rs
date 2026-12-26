@@ -729,6 +729,57 @@ fn quads_are_not_behind_what_their_shape_is_set_into() {
     }
 }
 
+/// A quad always faces the camera, so nothing but what it is worked out from can tell that only
+/// the back of its shape is seen. And in a mirror, its triangles go around the other way.
+#[test]
+fn quads_are_only_there_from_the_front() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
+    let shape = [Plane::new(1.0, 0.4)];
+    let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&shape);
+    // All facing `z`, none in front of another.
+    let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let rows: Vec<ReferenceRow> = (0..100 * 100)
+        .map(|index| {
+            let at = Vec2::new((index % 100) as f32, (index / 100) as f32) - 49.5;
+            let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
+            row.transform = Similarity::new(upright, 1.0, Vec3::new(at.x * 1.2, at.y * 0.5, 0.0));
+            row
+        })
+        .collect();
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    scene.quads = true;
+    let from = |eye: Vec3| {
+        Mat4::perspective_infinite_reverse_rh(0.7, WIDTH as f32 / HEIGHT as f32, 0.01)
+            * Mat4::look_at_rh(eye.normalize() * 40.0, Vec3::ZERO, Vec3::Y)
+    };
+    let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+    let (front, back) = (Vec3::new(0.5, 0.2, 1.0), Vec3::new(0.5, 0.2, -1.0));
+    let mut draw = |faces: Faces, view: Mat4| {
+        scene.faces = faces;
+        let drawn = scene.draw(view, detail);
+        // Two for each which the camera sees, or some would not be quads.
+        assert!(drawn.triangles <= 2 * rows.len() as u32);
+        covered(&drawn)
+    };
+    let seen = draw(Faces::Front, from(front));
+    assert!(seen > 10_000, "{seen}");
+    assert_eq!(draw(Faces::Front, from(back)), 0, "from behind");
+    // The middle of a pixel right on an edge may be on either side of it.
+    let same = |what: &str, drawn: usize| {
+        let off = drawn.abs_diff(seen);
+        assert!(off < seen / 50, "{what}: {drawn} instead of {seen}");
+    };
+    same("in a mirror", draw(Faces::Front, mirror * from(front)));
+    assert_eq!(draw(Faces::Front, mirror * from(back)), 0, "behind it");
+    same("both sides", draw(Faces::Both, from(back)));
+}
+
 /// Floors inside of a house: each is far larger than it is thick, so a quad in front of
 /// all of it would be in front of the wall as well.
 #[test]

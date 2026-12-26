@@ -125,6 +125,8 @@ pub(super) struct Work {
     pub(super) scatter: Option<ScatterWork>,
     /// What the LOD prepass of the view binds.
     pub(super) prepass: Option<ViewPrepass>,
+    /// What the quads of its smallest references are worked out with, if it has any.
+    pub(super) quads: Option<wgpu::BindGroup>,
     /// Whether the counts of the prepass are copied for the CPU this frame.
     pub(super) count: bool,
     /// How many draw batches the prepass sorts the patches into.
@@ -161,6 +163,8 @@ pub(super) struct View {
     pub(super) clusters: Option<ViewClusters>,
     pub(super) blocks: Option<Blocks>,
     pub(super) blocks_bound: Bound<BlockKey>,
+    /// See [`Work::quads`].
+    pub(super) quads_bound: Bound<ReferenceBindings>,
     pub(super) lod: Option<LodBuffers>,
     /// What makes references on points.
     pub(super) scattering: Option<Scattering>,
@@ -243,6 +247,7 @@ impl View {
             clusters: None,
             blocks: None,
             blocks_bound: Bound::default(),
+            quads_bound: Bound::default(),
             lod: None,
             scattering: None,
             scatter_bound: Bound::default(),

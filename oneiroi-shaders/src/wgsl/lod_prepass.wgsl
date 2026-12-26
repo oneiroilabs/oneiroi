@@ -583,6 +583,8 @@ fn cs_buckets(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_inv
         atomicAdd(&lod_state[LOD_TOTAL], total.x);
         atomicStore(&lod_state[block + LOD_MESH_FIRST + LOD_BUCKETS], total.y);
         lod_dispatch(block + LOD_MESH_ARGS, total.y, 1u);
+        let quads = workgroup_id.x == 0u && grid_is_quads(0u);
+        lod_dispatch(block + LOD_QUAD_ARGS, select(0u, grid_patches(0u).y, quads), 64u);
     }
 }
 

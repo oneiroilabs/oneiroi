@@ -3,9 +3,9 @@
 use std::sync::atomic::Ordering;
 
 use oneiroi_shaders::{
-    LOD_CLEARED, LOD_DRAW_BATCH_WORDS, LOD_LOOK_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_TRIANGLES,
-    LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS, VISIBLE_HEADER,
-    WORKGROUPS_PER_ROW,
+    LOD_CLEARED, LOD_DRAW_BATCH_WORDS, LOD_LOOK_ARGS, LOD_QUAD_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS,
+    LOD_TRIANGLES, LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS,
+    VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
 use super::{
@@ -349,6 +349,27 @@ impl DrawStage {
                 pass.dispatch_workgroups(*max_draw_batches, 1, *views);
                 pass.set_pipeline(&prepass.sort);
                 pass.dispatch_workgroups_indirect(dispatch, LOD_SORT_ARGS * 4);
+            }
+        }
+        // In a pass of their own behind the one which writes how many there are.
+        let quads = || {
+            prepasses
+                .clone()
+                .filter_map(|(_, prepared, _, buffers, _)| {
+                    Some((prepared.work.quads.as_ref()?, &buffers.state))
+                })
+        };
+        if let Some(pipelines) = &self.cull
+            && quads().next().is_some()
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Oneiroi Quads"),
+                timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Quads"),
+            });
+            pass.set_pipeline(&pipelines.quads);
+            for (bind_group, state) in quads() {
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.dispatch_workgroups_indirect(state, LOD_QUAD_ARGS * 4);
             }
         }
         let mut copied = false;

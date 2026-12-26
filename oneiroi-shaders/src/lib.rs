@@ -25,9 +25,9 @@ pub use args::{
     LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_DRAW_BATCH_WORDS, LOD_DRAW_WORDS, LOD_DRAWS,
     LOD_GRID_CELLS, LOD_GRID_FIRST, LOD_GRID_MAX_DETAIL_LEVEL, LOD_GRIDS, LOD_LOOK_ARGS,
     LOD_LOOKED, LOD_MAX_DRAW_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_PATCHES_TAKEN,
-    LOD_RECORD_WORDS, LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN,
-    LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs,
-    MOST_GRIDS, MOST_SEEN, NO_OUTER, PLACE_WORDS, PLACED_VALUE_WORDS, Place, PlacedValue,
+    LOD_QUAD_ARGS, LOD_RECORD_WORDS, LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS,
+    LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS,
+    LodArgs, MOST_GRIDS, MOST_SEEN, NO_OUTER, PLACE_WORDS, PLACED_VALUE_WORDS, Place, PlacedValue,
     ReferenceArgs, ScatterArgs, Sight, VISIBLE_HEADER, around_of, block_list_words, eye_of,
     lod_corners, lod_indices, mirrors, share_of,
 };
@@ -43,7 +43,7 @@ pub use grids::{Grid, GridChoice, Grids, GridsFor, Groups, NO_GRIDS};
 pub use lines::{NO_LINE_ROWS, draw_lines};
 pub use lod::{
     LodColors, LodMethod, LodShader, MAX_DETAIL_LEVEL, QUAD_BINDING, draw_lod, draw_lod_with,
-    draws_quads,
+    draws_quads, quads,
 };
 pub use pick::{PICK_WORK_WORDS, PickArgs, pick_pieces, picked_at};
 pub use pieces::{

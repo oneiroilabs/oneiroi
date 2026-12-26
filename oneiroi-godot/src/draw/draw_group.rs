@@ -443,8 +443,9 @@ impl DrawGroup {
             full: 0,
             share: share_of(shapes.rows_each),
             quads: 0,
+            one_sided: 0,
             settles: all.iter().any(|ready| ready.summary.is_thick()) as u32,
-            _padding: [0; 2],
+            _padding: 0,
             eye: [0.0; 4],
             middle: [0.0; 4],
         };
