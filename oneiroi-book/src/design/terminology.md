@@ -107,7 +107,7 @@ and in what artists read.
 | Term | Means |
 |---|---|
 | Frame | One picture, and the time it takes |
-| View | What one camera or shadow map sees of a value |
+| View | One value, or several which are drawn together, as one camera or shadow map sees it: what is visible of it and how fine |
 | Detail | How finely something is drawn. The code shortens it to `Lod` |
 | Step | One division of a patch when it is drawn |
 | Piece | What a patch is cut into, to be drawn |
