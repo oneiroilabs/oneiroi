@@ -15,6 +15,9 @@ takes as long to edit as one with ten thousand.
 
 ## Points which stay where they are
 
+The algorithms are [Points in tiers](../algorithms/points.md#points-in-tiers) and
+[Points for a view](../algorithms/points.md#points-for-a-view).
+
 - **A tree over each patch:** every cell of it has a point. Its number is a hash
   of the seed, the group, the element and the cell. It does not depend on the
   camera, the density or the key of the value.

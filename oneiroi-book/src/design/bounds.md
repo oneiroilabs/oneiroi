@@ -7,6 +7,8 @@ make will be before they run: the bounds of a sphere of radius 2 are a box from 
 
 ## What a node says
 
+The algorithm: [Bounds before a node runs](../algorithms/running.md#bounds-before-a-node-runs).
+
 - **A node can have a rule** which gives the bounds of its first output (`NodeDef::bounds`),
   from the bounds of its inputs and from those of their numbers which the CPU has. The
   engine asks it when it hands out the work, and keeps the bounds in the store beside

@@ -31,6 +31,9 @@ a level, not once for each: with 256 fences and as many palaces that was 1024 wa
 
 ## Levels, passes and submits
 
+The algorithms: [Levels and batches](../algorithms/running.md#levels-and-batches) and
+[Uneven calls](../algorithms/running.md#uneven-calls).
+
 - **Levels:** work is sorted by what reads what. All calls of one node in a
   level share a dispatch, whichever graph they are of: everything which is
   evaluated together is sorted together. The deepest graph says how many levels
@@ -108,6 +111,9 @@ barriers and timestamps. `GpuExecutor` does that with wgpu,
   AMD's driver returns different bytes on every run.
 
 ## The store
+
+The algorithms: [Keys of results](../algorithms/running.md#keys-of-results),
+[Room in the store](../algorithms/running.md#room-in-the-store) and [Eviction](../algorithms/running.md#eviction).
 
 - Values live in pages of `u32` words, and generated code reads them word by
   word. The alignment rules of WGSL do not apply, so types have no padding for

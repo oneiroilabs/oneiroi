@@ -5,6 +5,9 @@ together, what that costs, and how one instance follows another.
 
 ## One frame
 
+The algorithms: [Planning from the outputs](../algorithms/running.md#planning-from-the-outputs) and
+[Levels and batches](../algorithms/running.md#levels-and-batches).
+
 `Engine::evaluate(instances)` plans every instance it is given, and then
 runs all of it as one work list:
 - **Planning:**

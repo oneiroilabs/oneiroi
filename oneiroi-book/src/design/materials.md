@@ -78,6 +78,9 @@ materials for the 13 there are, and its tooltips counted them all.
 
 ## Baking
 
+The algorithm which shares out the memory:
+[Which bakes get memory](../algorithms/running.md#which-bakes-get-memory).
+
 A material which only depends on UVs is drawn into images once, and then with a
 shader all baked materials share.
 - **What can be baked:** what reads the surface UV, or UV in Meters in a pattern

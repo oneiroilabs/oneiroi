@@ -37,6 +37,16 @@
     - [Gizmos](./design/gizmos.md)
     - [Measuring and testing](./design/measuring.md)
 
+# Algorithms
+
+- [Algorithms](./algorithms/overview.md)
+    - [Curves and surfaces](./algorithms/curves.md)
+    - [Random numbers and points](./algorithms/points.md)
+    - [Detail](./algorithms/detail.md)
+    - [Many references](./algorithms/references.md)
+    - [What is hidden, what is clicked](./algorithms/visibility.md)
+    - [Running graphs](./algorithms/running.md)
+
 # Roadmap
 
 # Contributing

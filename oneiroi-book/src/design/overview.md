@@ -17,6 +17,10 @@ idea which looks new may have been measured already.
 - **Data first.** Values are flat arrays of plain types. Choices are
   `#[repr(u32)]` enums, and a bare `u32` only exists in what is stored for
   the GPU.
+- **Think in algorithms.** Work is described by what goes in, what comes out and the
+  steps in between, before it is code. A published algorithm is used where there is one,
+  with its paper. One of our own is defined as closely. See
+  [Algorithms](../algorithms/overview.md).
 - **Follow AMD's [RDNA Performance Guide](https://gpuopen.com/learn/rdna-performance-guide/)**
   for GPU work, and name the guideline where a design departs from it.
 
@@ -32,6 +36,9 @@ subject, in the pull request which makes or drops it:
 - **A decision** says what was chosen, why, and what it costs.
 - **A failed idea** goes into *Tried or rejected* at the end of the page, with
   the reason and, if it was measured, the number and the machine.
+- **An algorithm** has an entry in [Algorithms](../algorithms/overview.md), with its source
+  or marked as ours, in the pull request which adds or changes it. The page of the
+  subject says why it was chosen and links to the entry.
 - When a decision is replaced, the page describes the new one, and the old one
   moves to *Tried or rejected*.
 

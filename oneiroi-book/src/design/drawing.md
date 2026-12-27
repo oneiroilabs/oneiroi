@@ -37,6 +37,8 @@ frame on a laptop.
 
 ## How fine
 
+The algorithms behind it are in [Detail](../algorithms/detail.md).
+
 Detail is the **distance from the true surface on screen**, in pixels: half a
 pixel by default. A flat patch takes a single step however large it is.
 - **Small shapes have a limit:** nothing gets finer steps than a circle with a
@@ -95,6 +97,8 @@ changes 0.4% of a palace in a way one may see, a pixel 1.4%: round arches begin 
 straight pieces.
 
 ### A budget for the time of a frame
+
+The algorithm: [Strain of a frame budget](../algorithms/detail.md#strain-of-a-frame-budget).
 
 A host can say how long the device may take for a frame. While it takes longer, everything
 is drawn coarser than what can be seen, up to twice, and finer again once there is time. It
@@ -193,6 +197,8 @@ a record.
 
 ## One detail per reference
 
+The algorithm: [Grids for whole references](../algorithms/detail.md#grids-for-whole-references).
+
 Looking at a patch takes about 7 ns, more than drawing the few triangles of a small
 one. So the culling picks **one detail for a whole reference** while it is small, and
 only large references have their patches looked at.
@@ -247,6 +253,8 @@ A million leaves are in `benchmarks/leaf.md`.
 
 ## Far references
 
+The algorithm: [Thinning out](../algorithms/references.md#thinning-out).
+
 Blossoms of two pixels each still take two triangles for each of their 13
 patches. So references smaller than 6 pixels are **thinned out**: the smaller they
 are, the fewer stay, and those are drawn larger, so that all together cover as
@@ -284,6 +292,8 @@ which are thinned out by their own generator already, take 1 to 2% longer: their
 size is read as well, though it is always 1.
 
 ## Quads for the smallest references
+
+The algorithm: [Quads](../algorithms/references.md#quads).
 
 A twig of three pixels took 80 triangles, and two thirds of the triangles of a forest
 were twigs. So references up to **12 pixels** across are a **single quad** each, in a
@@ -380,6 +390,8 @@ references which are no quads takes 2 µs longer, 38 instead of 35: the vertex s
 each whether it is one, and reads a little more.
 
 ## Many references at once
+
+The algorithm: [Clusters and sections](../algorithms/references.md#clusters-and-sections).
 
 Most references to a forest are left out: beside the picture, or thinned out far away.
 Finding that took a read of 40 bytes for each. But references which follow each other
@@ -521,6 +533,9 @@ still are 16,384 houses with the bricks of one.
 
 ## Fixed room for what is seen
 
+The algorithms: [Fitting into the room](../algorithms/references.md#fitting-into-the-room) and
+[An order which is never stored](../algorithms/references.md#an-order-which-is-never-stored).
+
 The lists of visible references had room for all of them, 16 bytes for each and view: more
 than the rows once took, for the camera and the shadow map each. Of many references most are
 never drawn, but which ones only the GPU knows. So a view of
@@ -654,6 +669,8 @@ of what is said above about thinning out:
   358 million of them have no true count, and are drawn all the same.
 
 ## Occlusion culling
+
+The algorithms are in [What is hidden, what is clicked](../algorithms/visibility.md).
 
 Between the houses of a city a million bricks were drawn, of which about 5,800 are seen: the
 rest is behind the nearest walls. The frame spent most of its time on those. Now each frame

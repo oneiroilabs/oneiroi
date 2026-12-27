@@ -24,6 +24,8 @@ references on, without a curve to sample first.
 
 ## References which differ
 
+The random numbers are from the [hash](../algorithms/points.md#hash).
+
 Reference on Points has a **random scale**, a **random turn** and a **seed**:
 
 - **They are part of the node**, next to scale and align, and work the same for

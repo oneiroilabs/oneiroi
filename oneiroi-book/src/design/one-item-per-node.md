@@ -213,6 +213,8 @@ runs fewer nodes than before.
 
 ## Curves drawn at an input
 
+The algorithm: [Monotone curve through points](../algorithms/curves.md#monotone-curve-through-points).
+
 The scale of a sweep is a curve whose `x` is how far along the spine and whose
 `y` is how big the profile is there.
 
