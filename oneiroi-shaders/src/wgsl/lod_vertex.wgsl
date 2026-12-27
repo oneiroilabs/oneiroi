@@ -16,10 +16,10 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
     var detail_levels = vec2<u32>(0u);
     var steps = vec2<u32>(1u);
     var record = 0u;
-    // Only where a reference is a quad: everything after works out one point of its shape
-    // like any other, so that both ways share the code and its registers.
+    // Only where a reference is a quad, which `cs_quads` worked out before.
     var quads = false;
-    var quad: QuadCorner;
+    var quad = vec4<u32>(0u);
+    var on_quad = vec2<u32>(0u);
     if (whole) {
         let grid = bucket - LOD_BUCKETS;
         let on_grid = index;
@@ -27,9 +27,10 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
         var present = false;
         if (grid_is_quads(grid)) {
             quads = true;
-            quad = quad_corner(index, on_grid);
-            present = quad.there;
-            record = quad.element | LOD_SINGLE;
+            quad = quad_at(index);
+            on_quad = on_grid;
+            present = quad_there(quad);
+            record = (index * grid_slots() + quad_patch(quad)) | LOD_SINGLE;
         } else {
             steps = grid_steps(grid);
             present = grid_patch_present(index);
@@ -69,9 +70,16 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
         lod = lod_record_lod(record);
         uv = lod_uv(lod, detail_levels, index);
     }
-    uv = select(uv, quad.uv, quads);
-    let point = sub_point(sub, uv);
-    let position = select(point.position, quad.position, quads);
+    var point: SurfacePoint;
+    var position: vec3<f32>;
+    if (quads) {
+        uv = quad_uv(quad);
+        point = quad_point(quad, sub.shape);
+        position = quad_corner(quad, sub.shape, on_quad);
+    } else {
+        point = sub_point(sub, uv);
+        position = point.position;
+    }
     var out: VertexOutput;
     out.position = args.view_projection * vec4<f32>(position, 1.0);
     out.normal = point.normal;

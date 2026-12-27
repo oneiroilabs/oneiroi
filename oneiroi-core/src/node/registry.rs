@@ -270,8 +270,9 @@ pub struct ShapeQuad {
     /// Points spread evenly over its area: the bits of the normal, then the number of
     /// the patch in the upper half, and `u` and `v` on it in 256ths.
     pub points: [[u32; 4]; QUAD_POINTS],
-    /// How far the plane of each of `points` is from `center`, the way its normal points.
-    pub planes: [[f32; 4]; QUAD_POINTS / 4],
+    /// Where each of `points` is, and how far its plane is from `center`, the way its normal
+    /// points.
+    pub positions: [[f32; 4]; QUAD_POINTS],
     /// What is seen of it from [`QUAD_VIEWS`] by as many directions, a word for each,
     /// see [`Self::seen_from`].
     pub seen: [[u32; 4]; QUAD_SEEN],

@@ -80,10 +80,12 @@ pub struct ReferenceArgs {
     /// Not zero if the first of the grids is a single quad for each reference instead, see
     /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
     pub quads: u32,
+    /// Not zero if the back of the shape is not drawn, for those quads.
+    pub one_sided: u32,
     /// Not zero if references which are enlarged are to stay in the planes of their surfaces, see
     /// `settle.wgsl`: only for what is drawn in [pieces](super::draw_pieces).
     pub settles: u32,
-    pub _padding: [u32; 2],
+    pub _padding: u32,
     /// Where it is looked at from, see [`eye_of`](crate::eye_of).
     pub eye: [f32; 4],
     /// The middle of the shape, which stays where it is when a reference is enlarged to stand
@@ -695,8 +697,11 @@ pub const LOD_MESH_FIRST: u64 = LOD_BASES + LOD_BUCKETS;
 /// others count up from there, so they need no list.
 pub const LOD_GRID_FIRST: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
 
+/// The workgroups of `cs_quads` of [`quads`](fn@super::quads), as indirect arguments.
+pub const LOD_QUAD_ARGS: u64 = LOD_GRID_FIRST + LOD_GRIDS;
+
 /// How long the state of a draw batch is, in words.
-pub const LOD_STATE_WORDS: u64 = LOD_GRID_FIRST + LOD_GRIDS;
+pub const LOD_STATE_WORDS: u64 = LOD_QUAD_ARGS + 3;
 
 /// How far apart the states of the draw batches of a view are, in words: the
 /// state, at the alignment of offsets of storage bindings, since the draw

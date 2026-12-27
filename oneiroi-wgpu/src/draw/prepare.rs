@@ -194,7 +194,10 @@ impl DrawStage {
         let ready = match &source {
             DrawSource::Elements(..) => true,
             DrawSource::References(_) | DrawSource::Places(_) => self.cull_ready(device),
-            DrawSource::Scattered(scattered) => self.scatter_ready(device, scattered.source),
+            // Its quads are worked out by what is compiled with the culling.
+            DrawSource::Scattered(scattered) => {
+                self.scatter_ready(device, scattered.source) & self.cull_ready(device)
+            }
         };
         let key = DrawKey::new(&preparing.drawable, kind);
         if !ready || self.pipelines[&key].is_none() {
@@ -268,9 +271,9 @@ impl DrawStage {
             _ => None,
         };
         let grids = grids.as_ref();
-        let reference_bindings = referenced
-            .as_ref()
-            .map(|referenced| self.bind_references(preparing, referenced, grids));
+        let reference_bindings = referenced.as_ref().map(|referenced| {
+            self.bind_references(preparing, referenced, grids, materials.one_sided)
+        });
 
         let (args, draw) = match (kind.lod(), preparing.auto()) {
             (Some(method), Some(auto)) => {
@@ -320,6 +323,10 @@ impl DrawStage {
             cull,
             scatter,
             prepass: None,
+            quads: reference_bindings
+                .as_ref()
+                .filter(|_| grids.is_some_and(|grids| grids.quads))
+                .map(|bindings| self.quad_work(preparing, bindings)),
             count: false,
             draw_batches: materials.draw_batch_count(),
         };

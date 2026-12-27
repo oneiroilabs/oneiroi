@@ -304,7 +304,7 @@ colour of their shape.
   One which stands for many others lies in the plane as well, whatever it is: it is as wide
   as several, and bricks came out of the wall over the windows of far houses.
 - **All of it is worked out as the shape is turned itself,** where its axes, points and
-  planes are known, and only the corner is turned into the world. The first version turned
+  planes are known, and only the result is turned into the world. The first version turned
   each of them, and found the plane from the point the surface gave: 160 more vector
   instructions and 2 more registers for each vertex, and forests and the city took 2.4 to
   2.9% longer on an RX 7800 XT. Now there are fewer instructions than without the plane.
@@ -321,18 +321,28 @@ colour of their shape.
   pixels.
 - **Quads for the sun are behind the shape.** They face the sun and not the camera, so
   they would stick out of the quads of the camera and shade half of each.
-- **720 bytes for each shape,** worked out when the shape changes, and uploaded then.
+- **912 bytes for each shape,** worked out when the shape changes, and uploaded then.
   That took 2 to 10 ms at first, which is a lot while someone drags a slider. Now
   it is about 1 ms on a slow machine: 32 pixels each way are enough to see what
   hides what, and the picture from behind is the one from the front.
 - **Only in values of 8192 references or more,** like thinning out. Quads take the place of a
   grid, so what is larger than 12 pixels may get a finer one than before. In the palace,
   which has few small references, that was half as many triangles again.
-- **A quad is an ordinary point of its shape, put elsewhere.** The vertex shader finds
-  which point and where, and then goes on as for any patch. The first version worked out
-  the whole vertex on its own, and the same shader needs its registers for every reference:
-  194 instead of 118 in the palace, so half as many threads at once, and 7% more time for
-  its draw.
+- **Each quad is worked out once, for all of its corners.** Which point is seen, how long and
+  how wide the quad is, and how far it is in front takes three loops over the 16 points and is
+  the same for its four corners. So a compute pass does it for every quad which
+  is drawn, once the patches are sorted, and the vertex shader only reads the result. Before, four
+  corners were four times the work.
+- **What is kept of a quad are 16 bytes:** which way it is long in the world, half its length
+  and width with 14 bits each, the number of its point, and how far each corner is in front.
+  All lengths are fractions of the length of the shape. That is off by less than a hundredth of a
+  pixel at 12 pixels. The position, the normal and the colour are worked out again from the row of the
+  reference, which the vertex shader reads anyway: with them it was 48 bytes. The quads are
+  behind the lists of visible references, so nothing more is bound.
+- **One shader for all shapes.** A quad needs only the row of its reference and what is known
+  of the shape, not the shape itself. No type and no material waits for another pipeline.
+- **Nothing is dispatched for a view without quads,** and the pass which sorts the
+  patches writes how many workgroups it takes. The CPU never learns it.
 - **Not used** for shapes of more than 64 patches or of several groups, and not for
   values in many places, which would each need their own: all in Godot, and in Bevy those
   without [very many references](./bevy.md#very-many-references).
@@ -351,7 +361,20 @@ On an RX 7800 XT with the clock held, 1440p, in µs:
 | The same from above | 2696 | 1247 | 6.2 M | 1.2 M |
 | Meadow | 1061 | 832 | 1.5 M | 0.7 M |
 
-With quads for few references as well, the forest from above took 1038. But a fence post or a
+Since each quad is worked out once, on the same card in the same way:
+
+| Scene | Frame before | After | Of which the quads |
+|---|---:|---:|---:|
+| City of a billion bricks, from above | 5103 | 2880 | 244 |
+| The same from inside | 10382 | 8483 | 254 |
+| City of 9.4 million bricks, from inside | 6324 | 5355 | 120 |
+| Forest, across | 1588 | 1187 | 56 |
+| Forest, from above | 1130 | 885 | 35 |
+| Meadow | 785 | 745 | 12 |
+
+What has no quads takes as long as before.
+
+In the first version, with quads for few references as well, the forest from above took 1038. But a fence post or a
 fruit on its own is no part of a crowd, and one flat colour would show. A draw of many tiny
 references which are no quads takes 2 µs longer, 38 instead of 35: the vertex shader asks for
 each whether it is one, and reads a little more.
@@ -697,6 +720,11 @@ saves about 1 ms per frame in the meadow.
 | The normal of every vertex, for enlarged references to stay in their planes in Godot | The shader for depth grew from 1554 to 2559 instructions, and the meadow took 6% longer on an RX 7800 XT, a forest 9%. Working it out again in a branch cost 22% where nearly all references are enlarged |
 | Keeping only references in their planes which are more than 1.5 times as large | 0.5% faster, and bricks were over some windows again |
 | Pulling the back of enlarged references towards the sun, to the planes it is in | It came out in front of the wall and shaded it worse than before. The back is pushed away as far as the front |
+| A quad worked out in each of its corners | It needed no memory, but the city from above took 5.10 instead of 2.88 ms |
+| The point of a quad worked out once as well, with 48 bytes for each | The prototype did, and was slower than 16 bytes, where the point is found again from the row of the reference: 3.28 instead of 2.88 ms for the city from above, and 1.28 instead of 1.19 ms for the forest |
+| 4 reads of the shadow map instead of 9 | Between texels, four reads with weights are the same filter as nine. The picture was the same, but the frame took between as long and 6% longer on an RX 7800 XT |
+| Drawing only the depth first | Every surface goes through the vertices twice, and in the city and the forest those are what takes long. The draw took 19 to 84% longer on an RX 7800 XT in the city, the forest and the meadow, and only a palace from close by was 6% faster |
+| Drawing what has fewer references first | It shaded 42% more pixels of the city, as the ground came first. The best order of values, found by hand, saves up to 22% of a frame in a palace and 12% in the city, and 0 to 4% elsewhere. No rule is known which finds it |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
 | Thinning out from 3 or 4 pixels on, now that a reference is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
 | Drawing references from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per reference](#one-detail-per-reference) does make them faster |

@@ -154,6 +154,10 @@ fn grid_steps(grid: u32) -> vec2<u32> {{
     return vec2<u32>(1u);
 }}
 
+fn grid_slots() -> u32 {{
+    return 1u;
+}}
+
 fn grid_is_mirrored() -> bool {{
     return false;
 }}
@@ -184,7 +188,7 @@ fn grid_patch_present(index: u32) -> bool {{
         "const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;\n{REFERENCES_WGSL}"
     );
     match drawable.placed {
-        false => declare_references(out, drawable, shape),
+        false => declare_references(out, shape),
         true => declare_placed(out, drawable, shape),
     }
     if lod {
@@ -217,6 +221,11 @@ fn grid_steps(grid: u32) -> vec2<u32> {{
     let two = select(four.xy, four.zw, (grid & 2u) != 0u);
     let steps = select(two.x, two.y, (grid & 1u) != 0u);
     return vec2<u32>(steps & 0xffffu, steps >> 16u);
+}}
+
+// How many patches each reference has room for.
+fn grid_slots() -> u32 {{
+    return reference_args.slots;
 }}
 
 fn grid_is_mirrored() -> bool {{
@@ -316,23 +325,12 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
     "Placed"
 }
 
-/// The elements of references, see [`declare_elements`].
-fn declare_references(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
-    let ty = &drawable.ty;
+/// Writes how the row of a reference is read, `reference_row`.
+fn declare_reference_row(out: &mut String) {
+    let ty = &ReferenceRow::INFO;
     let _ = writeln!(
         out,
-        "{SIMILARITY_WGSL}
-{REFERENCE_GROUPS_WGSL}
-struct Placed {{
-    shape: {shape},
-    transform: Similarity,
-    // See `reference_shift`.
-    shift: vec3<f32>,
-    // Of the reference, the same from frame to frame.
-    number: u32,
-}}
-
-fn reference_row_at(base: u32) -> {row} {{
+        "fn reference_row_at(base: u32) -> {row} {{
     return {read_row};
 }}
 
@@ -359,6 +357,44 @@ fn reference_row(index: u32) -> {row} {{
         number = place.first + within;
     }}
     return {row}(similarity_then(place.transform, row.transform), row.group, number);
+}}
+",
+        row = ty.wgsl,
+        row_words = ty.words,
+        read_row = read_element(ty, "reference_rows", "base"),
+    );
+}
+
+/// The same with all it needs, for a shader which writes behind the lists of visible
+/// references.
+pub(super) fn declare_reference_rows(out: &mut String) {
+    let references = REFERENCES_WGSL.replace(
+        "var<storage, read> visible_references",
+        "var<storage, read_write> visible_references",
+    );
+    let _ = writeln!(out, "{ROTATE_WGSL}");
+    declare(out, &mut Vec::new(), &ReferenceRow::INFO);
+    let _ = writeln!(
+        out,
+        "const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;\n{references}\n{SIMILARITY_WGSL}"
+    );
+    declare_reference_row(out);
+}
+
+/// The elements of references, see [`declare_elements`].
+fn declare_references(out: &mut String, shape: &TypeInfo) {
+    let _ = writeln!(out, "{SIMILARITY_WGSL}");
+    declare_reference_row(out);
+    let _ = writeln!(
+        out,
+        "{REFERENCE_GROUPS_WGSL}
+struct Placed {{
+    shape: {shape},
+    transform: Similarity,
+    // See `reference_shift`.
+    shift: vec3<f32>,
+    // Of the reference, the same from frame to frame.
+    number: u32,
 }}
 
 // Every visible reference has `slots` places for elements, as many as the
@@ -398,9 +434,6 @@ fn placed_normal(placed: Placed, normal: vec3<f32>) -> vec3<f32> {{
 }}
 ",
         shape = shape.wgsl,
-        row = ty.wgsl,
-        row_words = ty.words,
-        read_row = read_element(ty, "reference_rows", "base"),
         words = shape.words,
         read = read_element(shape, "page", "base"),
     );

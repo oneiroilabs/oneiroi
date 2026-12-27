@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use oneiroi_core::{
     node::{Drawable, QUAD_POINTS, QUAD_VIEWS, Topology},
-    wgsl::{PCG, ShaderError, bindless, validate_with},
+    wgsl::{PCG, ShaderError, bindless, validate, validate_with},
 };
 
 use super::{
@@ -178,25 +178,77 @@ const LOD_PREPASS: &str = include_str!("wgsl/lod_prepass.wgsl");
 
 const LOD_VERTEX: &str = include_str!("wgsl/lod_vertex.wgsl");
 
-/// A corner of the quad of a reference: where it is, and the point of the shape it takes
-/// everything else from.
-const QUAD_CORNER: &str = "
-struct QuadCorner {
-    position: vec3<f32>,
-    uv: vec2<f32>,
-    element: u32,
-    // Not if only the back of the shape is seen, which is not drawn.
-    there: bool,
-}
-";
+/// The [`ShapeQuad`] and where the quads are kept.
+const SHAPE_QUAD: &str = include_str!("wgsl/shape_quad.wgsl");
 
 /// References which are a single quad, for [`draws_quads`].
 const QUAD: &str = include_str!("wgsl/quad.wgsl");
+
+/// Works out what those read.
+const QUADS: &str = include_str!("wgsl/quads.wgsl");
+
+/// What a shader has instead which draws none, for elements of type `ELEMENT`.
 const NO_QUAD: &str = "
-fn quad_corner(reference: u32, corner: vec2<u32>) -> QuadCorner {
-    return QuadCorner();
+fn quad_at(index: u32) -> vec4<u32> {
+    return vec4<u32>(0u);
+}
+
+fn quad_there(quad: vec4<u32>) -> bool {
+    return false;
+}
+
+fn quad_patch(quad: vec4<u32>) -> u32 {
+    return 0u;
+}
+
+fn quad_uv(quad: vec4<u32>) -> vec2<f32> {
+    return vec2<f32>(0.0);
+}
+
+fn quad_point(quad: vec4<u32>, shape: ELEMENT) -> SurfacePoint {
+    return SurfacePoint();
+}
+
+fn quad_corner(quad: vec4<u32>, shape: ELEMENT, corner: vec2<u32>) -> vec3<f32> {
+    return vec3<f32>(0.0);
 }
 ";
+
+/// Declares the [`ShapeQuad`] a shader reads.
+fn shape_quad(out: &mut String) {
+    let _ = writeln!(
+        out,
+        "const QUAD_POINTS: u32 = {QUAD_POINTS}u;
+const QUAD_VIEWS: u32 = {QUAD_VIEWS}u;
+@group(0) @binding({QUAD_BINDING}) var<uniform> shape_quad: ShapeQuad;
+{SHAPE_QUAD}"
+    );
+}
+
+/// The shader which works out the quads of the smallest references of a view, once for each
+/// instead of for each of its four corners, before what [`draws_quads`] reads them. The same for
+/// every type.
+///
+/// Bound in group 0 as in the draw: 3 the page of the rows, 5 a uniform
+/// [`ReferenceArgs`](super::ReferenceArgs), 6 the lists of what is visible, behind which it writes
+/// the quads, and [`QUAD_BINDING`] the [`ShapeQuad`].
+///
+/// Entry point: `cs_quads`, with [`LOD_QUAD_ARGS`](super::LOD_QUAD_ARGS) of the state as its
+/// arguments, which `cs_buckets` of the [prepass](LodShader) writes.
+pub fn quads() -> Result<String, ShaderError> {
+    let mut wgsl = String::new();
+    let out = &mut wgsl;
+    let _ = writeln!(
+        out,
+        "const WORKGROUPS_PER_ROW: u32 = {}u;",
+        WORKGROUPS_PER_ROW
+    );
+    super::draw::declare_reference_rows(out);
+    shape_quad(out);
+    out.push_str(QUADS);
+    validate("quads", &wgsl)?;
+    Ok(wgsl)
+}
 
 /// Where a uniform of a [`ShapeQuad`] is bound, for what [`draws_quads`].
 pub const QUAD_BINDING: u32 = 10;
@@ -291,6 +343,7 @@ const LOD_CORNER_BITS: u32 = {LOD_CORNER_BITS}u;
 const LOD_GRIDS: u32 = {LOD_GRIDS}u;
 const LOD_GRID_MAX_DETAIL_LEVEL: u32 = {LOD_GRID_MAX_DETAIL_LEVEL}u;
 const LOD_GRID_FIRST: u32 = {LOD_GRID_FIRST}u;
+const LOD_QUAD_ARGS: u32 = {LOD_QUAD_ARGS}u;
 const LOD_SPLIT_ARGS: u32 = {LOD_SPLIT_ARGS}u;
 const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
 const LOD_SORT_ARGS: u32 = {LOD_SORT_ARGS}u;
@@ -352,20 +405,12 @@ fn lod_render(
         }
     }
     if method == LodMethod::VertexPulling {
-        let _ = writeln!(out, "{QUAD_CORNER}");
         match draws_quads(drawable, method) {
             true => {
-                let _ = writeln!(
-                    out,
-                    "const QUAD_POINTS: u32 = {QUAD_POINTS}u;
-const QUAD_VIEWS: u32 = {QUAD_VIEWS}u;
-@group(0) @binding({QUAD_BINDING}) var<uniform> shape_quad: ShapeQuad;
-{QUAD}"
-                );
+                shape_quad(out);
+                out.push_str(QUAD);
             }
-            false => {
-                let _ = writeln!(out, "{NO_QUAD}");
-            }
+            false => out.push_str(&NO_QUAD.replace("ELEMENT", element)),
         }
     }
     let _ = write!(

@@ -2,7 +2,7 @@
 
 use oneiroi_core::{node::ShapeQuad, wgsl::ShaderError};
 use oneiroi_shaders::{
-    CULL_WORDS, CullArgs, Culled, Grids, LOD_GRIDS, NO_GRIDS, Sight, VISIBLE_HEADER,
+    CULL_WORDS, CullArgs, Culled, Grids, LOD_GRIDS, NO_GRIDS, QUAD_BINDING, Sight, VISIBLE_HEADER,
 };
 
 use super::{
@@ -52,6 +52,9 @@ pub(super) struct CullPipelines {
     /// Finds the clusters of references.
     pub(super) find_clusters: wgpu::ComputePipeline,
     pub(super) find_layout: wgpu::BindGroupLayout,
+    /// Works out the quads of the smallest references, see [`quads`](fn@oneiroi_shaders::quads).
+    pub(super) quads: wgpu::ComputePipeline,
+    pub(super) quads_layout: wgpu::BindGroupLayout,
 }
 
 /// What a view needs to cull references: where the visible ones go, the
@@ -68,6 +71,38 @@ pub(super) struct Culling {
     pub(super) indirect: wgpu::Buffer,
 }
 
+/// Which lists of visible references a view has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lists {
+    /// Of those whose patches are looked at.
+    Looked,
+    /// One for each grid as well, which take twice the room, see `visible.wgsl`.
+    Grids,
+    /// The same, with the quads of the smallest ones behind them, see
+    /// [`quads`](fn@oneiroi_shaders::quads).
+    Quads,
+}
+
+impl Lists {
+    pub(super) fn of(grids: Option<&Grids>) -> Self {
+        match grids {
+            None => Self::Looked,
+            Some(grids) if grids.quads => Self::Quads,
+            Some(_) => Self::Grids,
+        }
+    }
+
+    /// How many words they have for each reference: 2 for each entry of a list, and 4 for
+    /// a quad.
+    fn words(self) -> u64 {
+        match self {
+            Self::Looked => 2,
+            Self::Grids => 4,
+            Self::Quads => 8,
+        }
+    }
+}
+
 impl CullPipelines {
     pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
         let module = |wgsl: Result<String, ShaderError>| {
@@ -82,6 +117,7 @@ impl CullPipelines {
         let clustered = module(oneiroi_shaders::cull(Culled::Clustered));
         let placed = module(oneiroi_shaders::cull(Culled::Placed));
         let find = module(oneiroi_shaders::clusters());
+        let quads = module(oneiroi_shaders::quads());
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -119,6 +155,15 @@ impl CullPipelines {
                 buffer(6, wgpu::BufferBindingType::Storage { read_only: false }),
             ],
         });
+        let quads_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Oneiroi Quads"),
+            entries: &[
+                buffer(3, wgpu::BufferBindingType::Storage { read_only: true }),
+                buffer(5, wgpu::BufferBindingType::Uniform),
+                buffer(6, wgpu::BufferBindingType::Storage { read_only: false }),
+                buffer(QUAD_BINDING, wgpu::BufferBindingType::Uniform),
+            ],
+        });
         let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule),
                         layouts: &[Option<&wgpu::BindGroupLayout>],
                         entry| {
@@ -147,6 +192,8 @@ impl CullPipelines {
             blocks: BlockPipelines::new(device, cache),
             finish: pipeline(&plain, &[Some(&layout)], "cs_finish"),
             find_clusters: pipeline(&find, &[Some(&find_layout)], "cs_clusters"),
+            quads: pipeline(&quads, &[Some(&quads_layout)], "cs_quads"),
+            quads_layout,
             clusters_layout,
             find_layout,
             layout,
@@ -187,11 +234,9 @@ impl Culling {
         })
     }
 
-    /// Makes the buffers large enough for `rows` references and `spheres`. With `grids`
-    /// there are twice as many places for references, see `visible.wgsl`.
-    pub(super) fn fit(&mut self, device: &wgpu::Device, rows: u32, grids: bool, spheres: usize) {
-        let places = u64::from(rows) * if grids { 2 } else { 1 };
-        let visible = 4 * (VISIBLE_HEADER + 2 * places);
+    /// Makes the buffers large enough for the `lists` of `rows` references and `spheres`.
+    pub(super) fn fit(&mut self, device: &wgpu::Device, rows: u32, lists: Lists, spheres: usize) {
+        let visible = 4 * (VISIBLE_HEADER + lists.words() * u64::from(rows));
         if self.visible.size() < visible {
             self.visible = Self::storage(device, "Oneiroi Visible", visible.next_power_of_two());
         }

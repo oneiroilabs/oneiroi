@@ -74,6 +74,8 @@ struct Scene {
     offsets_len: u32,
     spheres: Vec<[f32; 4]>,
     slots: u32,
+    /// Whether the smallest references are a single quad each.
+    quads: bool,
     /// Around all planes.
     center: Vec3,
     radius: f32,
@@ -194,6 +196,7 @@ fn scene_varied(
         offsets_len: offsets.len() as u32,
         spheres: bounds,
         slots,
+        quads: false,
         center,
         radius,
         planes,
@@ -258,6 +261,10 @@ impl Scene {
             .registry
             .drawable(&scattered_type::<Plane, Sphere>())
             .unwrap();
+        let sphere = self.registry.drawable(&Sphere::INFO).unwrap();
+        let shape = words(&[Sphere::new(Vec3::splat(1.0))]);
+        let detail = (sphere.detail)(&shape).filter(|_| self.quads);
+        let quad = (sphere.quad)(&shape).filter(|_| self.quads);
         let scattered = Scattered {
             source,
             elements: (
@@ -286,9 +293,8 @@ impl Scene {
                     },
                 ),
                 spheres: &self.spheres,
-                // Spheres go from pole to pole, which takes two steps.
-                detail: None,
-                quad: None,
+                detail,
+                quad: quad.as_ref(),
                 slots: self.slots,
             },
             room,
@@ -599,6 +605,38 @@ fn a_view_keeps_to_its_budget() {
         missing(&kept, &baseline, tolerance) * 200 <= kept.len().max(200),
         "kept points the CPU does not spread"
     );
+}
+
+/// The smallest references are quads, which are worked out from the ones made for the same
+/// picture: there is none before the first, and after the camera moved they are others.
+#[test]
+fn quads_are_of_the_points_of_the_same_picture() {
+    let (planes, offsets) = Plane::examples().remove(0);
+    let Some(mut scene) = scene_of(planes, offsets, 20_000.0) else {
+        return;
+    };
+    // Only what is of a single group is drawn as quads.
+    scene.spheres.truncate(1);
+    scene.shape_len = Sphere::INFO.words;
+    scene.offsets_len = 2;
+    let mut renderer = without_mesh_shaders(&scene.device);
+    let mut camera = scene.camera();
+    for turned in [0.0, 1.5] {
+        camera.yaw_pitch_delta(turned, 0.0);
+        // Nothing is kept from a picture before.
+        let mut fresh = without_mesh_shaders(&scene.device);
+        scene.quads = false;
+        let all = scene.draw(&mut fresh, &camera, 1 << 16, 1e-4);
+        scene.quads = true;
+        let made = scene.draw(&mut renderer, &camera, 1 << 16, 1e-4);
+        assert_eq!(made.rows.len(), 0, "all of them are small");
+        assert!(all.drawn > 2000, "{}", all.drawn);
+        let covered = |made: &Made, at: usize| made.pixels[at][..3] != [0; 3];
+        let differ = (0..all.pixels.len())
+            .filter(|&at| covered(&made, at) != covered(&all, at))
+            .count();
+        assert!(differ < all.drawn / 5, "{differ} of {}", all.drawn);
+    }
 }
 
 /// Points nobody can see are not made.

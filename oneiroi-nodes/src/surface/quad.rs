@@ -28,6 +28,8 @@ const IN_FRONT: f32 = 3.0;
 struct Cell {
     /// Two triangles: the first three corners, and the last three.
     corners: [Vec3; 4],
+    /// The point in its middle, which is beside the flat piece where the patch is bent.
+    point: Vec3,
     normal: Vec3,
     area: f32,
     /// Its middle, as in [`ShapeQuad::points`].
@@ -98,11 +100,9 @@ pub(super) fn quad<S: Surface>(words: &[u32]) -> Option<ShapeQuad> {
             let [x, y, z] = cell.normal.to_array().map(f32::to_bits);
             [x, y, z, cell.at]
         }),
-        planes: std::array::from_fn(|four| {
-            std::array::from_fn(|index| {
-                let cell = points[four * 4 + index];
-                (cell.middle() - center).dot(cell.normal)
-            })
+        positions: points.map(|cell| {
+            let plane = (cell.middle() - center).dot(cell.normal);
+            cell.point.extend(plane).to_array()
         }),
         seen: ShapeQuad::pack(&seen),
     })
@@ -120,12 +120,14 @@ fn cells<S: Surface>(patches: &[S], steps: usize) -> Vec<Cell> {
                     .map(|(along, across)| at(i + along, j + across).0);
                 let [a, b, c, d] = corners;
                 let area = ((b - a).cross(c - a).length() + (b - d).cross(c - d).length()) * 0.5;
-                let normal = at(i + 0.5, j + 0.5).1.normalize_or_zero();
+                let (point, normal) = at(i + 0.5, j + 0.5);
+                let normal = normal.normalize_or_zero();
                 if area > 0.0 && normal != Vec3::ZERO {
                     let place = |way: f32| ((way + 0.5) * 256.0) as u32 / steps as u32;
                     let at = (index as u32) << 16 | place(i) << 8 | place(j);
                     cells.push(Cell {
                         corners,
+                        point,
                         normal,
                         area,
                         at,
@@ -385,10 +387,10 @@ mod tests {
             "{:?}",
             quad.through
         );
-        assert_eq!(
-            quad.planes,
-            [[0.0; 4]; QUAD_POINTS / 4],
-            "all of it in one plane"
+        assert!(
+            quad.positions.iter().all(|position| position[3] == 0.0),
+            "all of it in one plane: {:?}",
+            quad.positions
         );
         // All points together stand for all of it.
         let area = quad.axis[3] * QUAD_POINTS as f32;

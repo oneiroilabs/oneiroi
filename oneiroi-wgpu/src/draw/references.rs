@@ -7,7 +7,7 @@ use oneiroi_core::{
 };
 use oneiroi_shaders::{
     BlockSections, CLUSTER_REFERENCES, Grids, MOST_SEEN, OwnValues, PLACE_WORDS,
-    PLACED_VALUE_WORDS, ReferenceArgs, eye_of, share_of,
+    PLACED_VALUE_WORDS, QUAD_BINDING, ReferenceArgs, eye_of, share_of,
 };
 
 use crate::images::ImageId;
@@ -17,7 +17,7 @@ use super::{
     blocks::opened_places,
     bound::{bound, whole},
     clusters::ReferencesKey,
-    cull::Culling,
+    cull::{Culling, Lists},
     material::ValueRef,
     prepare::Preparing,
     scatter::reach,
@@ -354,6 +354,7 @@ impl DrawStage {
         preparing: &Preparing<'_>,
         referenced: &Referenced<'_>,
         grids: Option<&Grids>,
+        one_sided: bool,
     ) -> ReferenceBindings {
         let single_step = referenced.detail.and_then(|detail| detail.single_step());
         // The places of the view are first in the rows it makes, with a number of their
@@ -380,8 +381,9 @@ impl DrawStage {
             full: (referenced.in_groups == referenced.slots * referenced.group_count.max(1)) as u32,
             share: share_of(referenced.rows_each),
             quads: grids.is_some_and(|grids| grids.quads) as u32,
+            one_sided: one_sided as u32,
             settles: 0,
-            _padding: [0; 2],
+            _padding: 0,
             eye: eye_of(preparing.view.view_projection),
             middle: match (referenced.quad, referenced.spheres) {
                 (Some(quad), _) => quad.center,
@@ -400,7 +402,7 @@ impl DrawStage {
         culling.fit(
             preparing.device,
             referenced.room,
-            grids.is_some(),
+            Lists::of(grids),
             referenced.spheres.len(),
         );
         culling.upload(preparing.queue, referenced.spheres);
@@ -414,6 +416,32 @@ impl DrawStage {
             visible: culling.visible.clone(),
             quad: culling.quad.clone(),
         }
+    }
+
+    /// What works out the quads of the references of a view, which it writes behind the lists of
+    /// those which are visible.
+    pub(super) fn quad_work(
+        &mut self,
+        preparing: &Preparing<'_>,
+        bindings: &ReferenceBindings,
+    ) -> wgpu::BindGroup {
+        let pipelines = self.cull.as_ref().expect("the view waited for it");
+        let slot = &mut self.views[preparing.index];
+        let made = &mut self.bind_groups;
+        slot.quads_bound.get(bindings.clone(), made, |bindings| {
+            preparing
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Oneiroi Quads"),
+                    layout: &pipelines.quads_layout,
+                    entries: &[
+                        bindings.rows.entry(3),
+                        bindings.args.entry(5),
+                        whole(6, &bindings.visible),
+                        whole(QUAD_BINDING, &bindings.quad),
+                    ],
+                })
+        })
     }
 }
 
