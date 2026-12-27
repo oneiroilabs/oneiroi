@@ -5,14 +5,14 @@ use oneiroi_shaders::{
     CULL_WORDS, CullArgs, Culled, Grids, LOD_GRIDS, NO_GRIDS, QUAD_BINDING, Sight, VISIBLE_HEADER,
 };
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use super::{
     DrawStage,
     blocks::BlockPipelines,
     bound::whole,
     grids::most_looked_at,
-    occlusion::occlusion_layout,
+    occlusion::{OcclusionPipelines, occlusion_layout},
     pipelines::Job,
     prepare::Preparing,
     references::{Referenced, ReferencesAre},
@@ -43,9 +43,8 @@ pub(super) fn thin_pixels(preparing: &Preparing<'_>, referenced: &Referenced<'_>
 pub(super) struct CullPipelines {
     pub(super) layout: wgpu::BindGroupLayout,
     each: EachPipelines,
-    /// Those which leave out what is hidden. Compiled when a view does so for the first time,
-    /// so that no host waits for them which never does.
-    each_occluded: Arc<OnceLock<EachPipelines>>,
+    /// Those which leave out what is hidden.
+    pub(super) occlusion: Arc<OcclusionPipelines>,
     pub(super) finish: wgpu::ComputePipeline,
     /// For references which are places of a block.
     pub(super) blocks: BlockPipelines,
@@ -70,7 +69,7 @@ pub(super) struct EachPipelines {
 }
 
 impl EachPipelines {
-    fn new(
+    pub(super) fn new(
         device: &wgpu::Device,
         cache: Option<&PipelineCache>,
         layout: &wgpu::BindGroupLayout,
@@ -234,12 +233,13 @@ impl CullPipelines {
                 buffer(QUAD_BINDING, wgpu::BufferBindingType::Uniform),
             ],
         });
+        let occlusion = Arc::<OcclusionPipelines>::default();
         let pipeline =
             |module, layout, entry| compute_pipeline(device, cache, module, &[Some(layout)], entry);
         Self {
             each: EachPipelines::new(device, cache, &layout, &clusters_layout, false),
-            each_occluded: Default::default(),
-            blocks: BlockPipelines::new(device, cache),
+            blocks: BlockPipelines::new(device, cache, occlusion.clone()),
+            occlusion,
             finish: pipeline(&plain, &layout, "cs_finish"),
             find_clusters: pipeline(&find, &find_layout, "cs_clusters"),
             quads: pipeline(&quads, &quads_layout, "cs_quads"),
@@ -254,7 +254,7 @@ impl CullPipelines {
     /// is hidden, once a view was prepared for that.
     pub(super) fn each(&self, occlusion: bool) -> &EachPipelines {
         match occlusion {
-            true => self.each_occluded.get().expect("made with the work"),
+            true => self.occlusion.each.get().expect("made with the work"),
             false => &self.each,
         }
     }
@@ -347,7 +347,7 @@ impl DrawStage {
         grids: Option<&Grids>,
         draw: &Draw,
     ) -> CullWork {
-        let occlusion = self.occlusion_bound(preparing, referenced, draw);
+        let occlusion = self.occlusion_bound(preparing, referenced, grids, draw);
         if referenced.are == ReferencesAre::Blocks {
             return CullWork::Blocks(
                 self.block_work(preparing, referenced, grids, draw, occlusion),
@@ -374,14 +374,7 @@ impl DrawStage {
             sight: Sight::of(preparing.view.view_projection),
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
-        let cache = self.source().cache;
         let pipelines = self.cull.as_ref().expect("the view waited for it");
-        if occlusion.is_some() {
-            pipelines.each_occluded.get_or_init(|| {
-                let (each, clusters) = (&pipelines.layout, &pipelines.clusters_layout);
-                EachPipelines::new(preparing.device, cache, each, clusters, true)
-            });
-        }
         let slot = &mut self.views[index];
         let culling = slot.culling.as_ref().expect("made with the references");
         let key = CullKey {

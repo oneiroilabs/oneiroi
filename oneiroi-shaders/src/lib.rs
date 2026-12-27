@@ -40,15 +40,14 @@ pub use draw::{
     clusters, cull, cull_around, cull_blocks, cull_blocks_in_pieces, draw, draw_with,
     probe_surface,
 };
-pub use grids::{Grid, GridChoice, Grids, GridsFor, Groups, NO_GRIDS};
+pub use grids::{Grid, GridChoice, Grids, GridsFor, Groups, NO_GRIDS, QUAD_PIXELS};
 pub use lines::{NO_LINE_ROWS, draw_lines};
 pub use lod::{
     LodColors, LodMethod, LodShader, MAX_DETAIL_LEVEL, QUAD_BINDING, draw_lod, draw_lod_with,
     draws_quads, quads,
 };
 pub use occlusion::{
-    DEPTH_MIPS, OCCLUSION_STATE_WORDS, OcclusionArgs, OcclusionFrame, OcclusionSight,
-    OcclusionTest, depth_mips,
+    DEPTH_MIPS, OcclusionArgs, OcclusionFrame, OcclusionSight, OcclusionTest, depth_mips,
 };
 pub use pick::{PICK_WORK_WORDS, PickArgs, pick_pieces, picked_at};
 pub use pieces::{

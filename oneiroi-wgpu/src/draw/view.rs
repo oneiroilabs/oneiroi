@@ -175,8 +175,11 @@ pub(super) struct View {
     pub(super) lacks_shader: bool,
     pub(super) cull_bound: Bound<CullKey>,
     pub(super) occlusion_bound: Bound<OcclusionKey>,
-    /// Where it was seen from when it was prepared last.
-    pub(super) sight: Option<OcclusionSight>,
+    /// Where it is counted how many triangles are hidden, once that was asked.
+    pub(super) hidden: Option<wgpu::Buffer>,
+    /// Where it was seen from in the last even frame which made depth mips, and in the last
+    /// odd one.
+    pub(super) sights: [Option<OcclusionSight>; 2],
     /// What it is drawn with without a material.
     pub(super) bound: Bound<BindKey>,
     pub(super) culling: Option<Culling>,
@@ -272,7 +275,8 @@ impl View {
             lacks_shader: false,
             cull_bound: Bound::default(),
             occlusion_bound: Bound::default(),
-            sight: None,
+            hidden: None,
+            sights: [None; 2],
             bound: Bound::default(),
             culling: None,
             clusters: None,

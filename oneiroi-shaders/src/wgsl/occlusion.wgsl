@@ -15,18 +15,23 @@ struct OcclusionSight {
 struct OcclusionArgs {
     last: OcclusionSight,
     now: OcclusionSight,
+    // How many triangles a reference has at least which is a quad, and one which is not, and how
+    // many pixels across those are which are.
+    triangles: vec2<u32>,
+    quad_pixels: f32,
 }
 
 @group(2) @binding(0) var<uniform> occlusion: OcclusionArgs;
 @group(2) @binding(1) var<uniform> occlusion_frame: OcclusionFrame;
 @group(2) @binding(2) var depth_mips: texture_2d_array<f32>;
-@group(2) @binding(3) var<storage, read_write> occlusion_state: OcclusionState;
+// About how many times 64 triangles were hidden.
+@group(2) @binding(3) var<storage, read_write> hidden_triangles: atomic<u32>;
 
 // Whether the first culling of this frame left out what this thread looks at now, or
 // what that is in.
 var<private> hidden_before: bool = false;
-// Whether this thread found something hidden.
-var<private> hides: bool = false;
+// How many triangles each reference has which this thread found hidden, 0 if none is.
+var<private> hides: u32 = 0u;
 
 // Nothing drawn is so much nearer or farther by rounding alone.
 const BARELY: f32 = 0.999;
@@ -78,16 +83,18 @@ fn hidden_in(sight: OcclusionSight, frame: u32, center: vec3<f32>, radius: f32) 
 }
 
 fn hidden_last(center: vec3<f32>, radius: f32) -> bool {
-    return occlusion_state.there[occlusion_frame.last] != 0u
-        && hidden_in(occlusion.last, occlusion_frame.last, center, radius);
+    return hidden_in(occlusion.last, occlusion_frame.last, center, radius);
 }
 
-// Whether what is in the sphere is left out, or all of it if it is many things.
-fn left_out(center: vec3<f32>, radius: f32) -> bool {
+// Whether what is in the sphere is left out, or all of it if it is many things. Each of them
+// is `pixels` across.
+fn left_out(center: vec3<f32>, radius: f32, pixels: f32) -> bool {
     switch (occlusion_frame.test) {
         case TEST_LAST: {
-            hides = hidden_last(center, radius);
-            return hides;
+            let hidden = hidden_last(center, radius);
+            let triangles = select(occlusion.triangles.y, occlusion.triangles.x, pixels <= occlusion.quad_pixels);
+            hides = select(0u, triangles, hidden);
+            return hidden;
         }
         case TEST_NOW: {
             // What is hidden by a hair is taken for hidden: drawn twice it looks the same, but
@@ -106,20 +113,15 @@ fn drawn_before() -> bool {
     return occlusion_frame.test == TEST_NOW && !hidden_before;
 }
 
-// Whether there is nothing to do, as the first culling left out nothing.
-fn all_drawn_before() -> bool {
-    return occlusion_frame.test == TEST_NOW && occlusion_state.there[occlusion_frame.last] == 0u;
-}
-
-// Counts `references` which are hidden. Not every thread does, only some for all: how many
-// there are about is enough.
+// Counts the triangles of `references` if they are hidden. Not every thread does, only some
+// for all: how many there are about is enough.
 fn count_hidden(references: u32) {
-    if (hides) {
-        atomicAdd(&occlusion_state.hidden, references);
+    if (hides > 0u) {
+        atomicAdd(&hidden_triangles, references * hides / 64u);
     }
 }
 
 // Around all references to a cluster, also those which are drawn larger for others.
-fn left_out_cluster(cluster: Cluster) -> bool {
-    return left_out(cluster.center, cluster.radius + 3.0 * cluster.largest);
+fn left_out_cluster(cluster: Cluster, pixels: f32) -> bool {
+    return left_out(cluster.center, cluster.radius + 3.0 * cluster.largest, pixels);
 }

@@ -626,11 +626,18 @@ const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(args.view_project
 /// a sphere, `scale` times as large as its shape. `place` says when it is thinned out,
 /// see `thin.wgsl`.
 fn visible_of(sight: &str, occlusion: bool) -> String {
+    let (remembers, keeps) = match occlusion {
+        true => (
+            "\n    var across_pixels = 3e38;",
+            "\n        across_pixels = pixels * size;",
+        ),
+        false => ("", ""),
+    };
     let (tests, left_out) = match occlusion {
         true => (
             super::occlusion::occlusion(),
             "
-    if (left_out(center, radius * size) || drawn_before()) {
+    if (left_out(center, radius * size, across_pixels) || drawn_before()) {
         return none;
     }",
         ),
@@ -645,13 +652,13 @@ const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
 fn visible_of(center: vec3<f32>, radius: f32, scale: f32, place: f32) -> Visible {{
     let none = Visible(NOT_VISIBLE, 0.0);
 {sight}
-    var size = 1.0;
+    var size = 1.0;{remembers}
     if (in_front) {{
         let pixels = radius * across / depth * args.viewport.y;
         size = thinned_size(place, pixels);
         if (size <= 0.0 || pixels * size < args.min_pixels) {{
             return none;
-        }}
+        }}{keeps}
     }}{left_out}
     return Visible(visible_list(seen_at, radius * size, scale * size), size);
 }}
@@ -664,7 +671,7 @@ fn cluster_seen(around: bool, occlusion: bool) -> String {
     let left_out = match occlusion {
         true => {
             "
-    if (left_out_cluster(cluster)) {
+    if (left_out_cluster(cluster, pixels)) {
         return ClusterSeen(false, pixels);
     }"
         }
@@ -687,18 +694,14 @@ fn cluster_seen(around: bool, occlusion: bool) -> String {
 }
 
 fn cull_with(culled: Culled, view: &str, sight: &str, occlusion: bool) -> String {
-    let (stops, counts) = match occlusion {
-        true => (
-            "    if (all_drawn_before()) {
-        return;
-    }
-",
+    let counts = match occlusion {
+        true => {
             "    if (lane == 0u) {
         count_hidden(64u);
     }
-",
-        ),
-        false => ("", ""),
+"
+        }
+        false => "",
     };
     let row = &ReferenceRow::INFO;
     let mut wgsl = String::new();
@@ -810,7 +813,7 @@ fn cs_cull(
     @builtin(workgroup_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {{
-{stops}    // The workgroups are wrapped.
+    // The workgroups are wrapped.
     let workgroup = id.x + id.y * WORKGROUPS_PER_ROW;
     let index = workgroup * 64u + lane;
 {cluster}    let found = look_for(index{argument});

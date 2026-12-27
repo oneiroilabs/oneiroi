@@ -50,8 +50,8 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The size of the preview on a 1440p screen.
 const SIZE: (u32, u32) = (2560, 1440);
 /// Frames before any is measured: the detail and what is counted a few
-/// frames late have settled by then.
-const WARM: usize = 30;
+/// frames late have settled by then, and occlusion culling was tried once more.
+const WARM: usize = 60;
 const FRAMES: usize = 100;
 /// How long it goes around a graph, and how many times without and with a budget.
 const PATH: Duration = Duration::from_secs(10);

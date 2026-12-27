@@ -1,7 +1,5 @@
 //! The compute work of the views, recorded right before the draw.
 
-use std::sync::atomic::Ordering;
-
 use oneiroi_shaders::{
     LOD_CLEARED, LOD_DRAW_BATCH_WORDS, LOD_LOOK_ARGS, LOD_QUAD_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS,
     LOD_TRIANGLES, LOD_VIEWS_WORDS, OcclusionTest, SCATTER_CELLS_ARGS, SCATTER_CLEARED,
@@ -137,6 +135,14 @@ impl DrawStage {
             recorded = true;
             for (culling, _) in culled.clone() {
                 encoder.clear_buffer(&culling.visible, 0, Some(4 * VISIBLE_HEADER));
+            }
+            if test == OcclusionTest::Last {
+                for hidden in work
+                    .clone()
+                    .filter_map(|(_, view, ..)| view.hidden.as_ref())
+                {
+                    encoder.clear_buffer(hidden, 0, None);
+                }
             }
             let each = culled.clone().filter_map(|(_, cull)| match cull {
                 CullWork::Each(each) => Some(each),
@@ -390,7 +396,7 @@ impl DrawStage {
                 encoder.copy_buffer_to_buffer(
                     &buffers.state,
                     LOD_TRIANGLES * 4,
-                    &self.counts.readback,
+                    &self.counts.readback.buffer,
                     index as u64 * COUNTED_WORDS * 4,
                     COUNTED_WORDS * 4,
                 );
@@ -398,7 +404,7 @@ impl DrawStage {
             }
         }
         if copied {
-            self.counts.copied.store(true, Ordering::Release);
+            self.counts.readback.copied();
         }
         true
     }

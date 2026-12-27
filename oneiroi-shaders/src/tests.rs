@@ -303,7 +303,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             lengths
         }
     );
-    assert_same_layout!(&occlusion, OcclusionArgs { last, now });
+    assert_same_layout!(&occlusion, OcclusionArgs { last, now, triangles, quad_pixels; _padding });
     assert_same_layout!(&cull(Culled::Rows, false).unwrap(), Sight { sides, lengths; _padding });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
         view_projection, grid_scales, most_looked_at, finest_list, viewport, sight, fade, min_pixels, offset, elements, capacity, groups, slots,

@@ -6,7 +6,7 @@ fn cs_units(
     @builtin(local_invocation_index) lane: u32,
 ) {
     let unit = (id.x + id.y * WORKGROUPS_PER_ROW) * 64u + lane;
-    if (unit >= args.units || nothing_hidden()) {
+    if (unit >= args.units) {
         return;
     }
     let at_place = unit / args.sections.count;

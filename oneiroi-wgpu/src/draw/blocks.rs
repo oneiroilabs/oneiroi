@@ -21,7 +21,7 @@ use super::{
     clusters::ReferencesKey,
     cull::thin_pixels,
     grids::most_looked_at,
-    occlusion::occlusion_layout,
+    occlusion::{OcclusionPipelines, occlusion_layout},
     prepare::Preparing,
     references::Referenced,
     uniforms::{BufferRange, UniformSlot},
@@ -41,13 +41,13 @@ pub(super) struct BlockPipelines {
     /// For places which are in places themselves. Compiled when a view has some for the
     /// first time, so that nobody else waits for it.
     outer: Arc<OnceLock<BlockShaders>>,
-    /// Both, leaving out what is hidden. Compiled when a view does so for the first time.
-    occluded: Arc<[OnceLock<BlockShaders>; 2]>,
+    /// Both, leaving out what is hidden.
+    occlusion: Arc<OcclusionPipelines>,
 }
 
 /// One of the versions of the shader.
 #[derive(Clone)]
-struct BlockShaders {
+pub(super) struct BlockShaders {
     layout: wgpu::BindGroupLayout,
     dispatch_layout: wgpu::BindGroupLayout,
     find_layout: wgpu::BindGroupLayout,
@@ -152,11 +152,15 @@ impl Blocks {
 }
 
 impl BlockPipelines {
-    pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        cache: Option<&PipelineCache>,
+        occlusion: Arc<OcclusionPipelines>,
+    ) -> Self {
         Self {
             plain: BlockShaders::new(device, cache, false, false),
             outer: Default::default(),
-            occluded: Default::default(),
+            occlusion,
         }
     }
 }
@@ -164,7 +168,7 @@ impl BlockPipelines {
 impl BlockShaders {
     /// With `outer` for places which are in places themselves, with `occlusion` to leave out
     /// what is hidden.
-    fn new(
+    pub(super) fn new(
         device: &wgpu::Device,
         cache: Option<&PipelineCache>,
         outer: bool,
@@ -274,7 +278,8 @@ impl BlockPipelines {
         match (outer, occlusion) {
             (false, false) => Some(&self.plain),
             (true, false) => self.outer.get(),
-            (outer, true) => self.occluded[outer as usize].get(),
+            (false, true) => self.occlusion.blocks.get(),
+            (true, true) => self.occlusion.outer.get(),
         }
     }
 }
@@ -438,15 +443,14 @@ pub(super) fn opened_places(referenced: &Referenced<'_>) -> u32 {
 
 impl DrawStage {
     /// The shaders for places of a block, `outer` if those are in places themselves.
-    /// With `occlusion` those which leave out what is hidden.
+    /// With `occlusion` those which leave out what is hidden, which are compiled by now.
     fn block_shaders(&self, device: &wgpu::Device, outer: bool, occlusion: bool) -> &BlockShaders {
         let pipelines = &self.cull.as_ref().expect("the view waited for it").blocks;
-        let make = || BlockShaders::new(device, self.source().cache, outer, occlusion);
-        match (outer, occlusion) {
-            (false, false) => &pipelines.plain,
-            (true, false) => pipelines.outer.get_or_init(make),
-            (outer, true) => pipelines.occluded[outer as usize].get_or_init(make),
+        if outer && !occlusion {
+            let make = || BlockShaders::new(device, self.source().cache, true, false);
+            return pipelines.outer.get_or_init(make);
         }
+        pipelines.of(outer, occlusion).expect("compiled by now")
     }
 
     /// Makes room for the rows a view makes of `referenced`, whose places are in places
@@ -458,10 +462,7 @@ impl DrawStage {
     ) -> BufferRange {
         let device = preparing.device;
         if self.views[preparing.index].blocks.is_none() {
-            let blocks = Blocks::new(
-                device,
-                self.block_shaders(device, true, self.occlusion.is_some()),
-            );
+            let blocks = Blocks::new(device, self.block_shaders(device, true, false));
             self.views[preparing.index].blocks = Some(blocks);
         }
         let blocks = self.views[preparing.index].blocks.as_mut();

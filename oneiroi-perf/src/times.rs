@@ -112,16 +112,23 @@ impl Times {
     }
 
     /// From the start of the first pass called `name` to the end of the
-    /// last one in a frame, as a capture measures a label: the median of
-    /// all frames with one.
+    /// last one in a frame, as a capture measures a label, but without what ran
+    /// between two of them: a frame may do something in two parts. The median
+    /// of all frames with one.
     pub fn length(&self, name: &str) -> Option<f64> {
         let label = self.labels.iter().position(|label| label == name)?;
         median(
             self.ranges()
                 .filter_map(|frame| {
-                    let mut own = frame.filter(|&at| self.label[at] == label);
-                    let first = own.next()?;
-                    Some(self.end[own.next_back().unwrap_or(first)] - self.start[first])
+                    let runs = self.label[frame.clone()].chunk_by(|a, b| a == b);
+                    let mut from = frame.start;
+                    let lengths = runs.filter_map(|run| {
+                        let first = from;
+                        from += run.len();
+                        let own = run[0] == label;
+                        own.then(|| self.end[from - 1] - self.start[first])
+                    });
+                    lengths.reduce(|a, b| a + b)
                 })
                 .collect(),
         )

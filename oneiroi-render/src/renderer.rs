@@ -64,7 +64,8 @@ impl Renderer {
     }
 
     /// Whether references are left out which are hidden behind something else, on devices
-    /// which can. The picture is the same without, so only who measures turns it off.
+    /// which can, as long as that pays. The picture is the same without, so only who measures
+    /// turns it off.
     pub fn use_occlusion_culling(&mut self, on: bool) {
         self.occlusion_culling = on;
     }
@@ -139,8 +140,7 @@ impl Renderer {
         self.draw(encoder, target, bounds, clear, |stage, pass| {
             stage.draw_in(pass);
         });
-        if twice {
-            self.stage.record_again(encoder);
+        if bounds.is_none() && self.stage.record_again(encoder) {
             let load = wgpu::LoadOp::Load;
             self.draw(encoder, target, bounds, load, |stage, pass| {
                 stage.draw_again_in(pass);

@@ -76,6 +76,8 @@ struct Drawn {
     pixels: Vec<[u8; 4]>,
     triangles: u32,
     looked_at: u32,
+    /// About how many triangles were hidden the last time that was counted.
+    hidden: Option<u64>,
 }
 
 struct Scene<'a> {
@@ -182,21 +184,21 @@ impl<'a> Scene<'a> {
     }
 
     fn draw(&self, view_projection: Mat4, detail: Option<PatchDetail>) -> Drawn {
-        let mut frames = self.draw_frames(&[view_projection], detail, true);
+        let mut frames = self.draw_frames(&[view_projection], detail, None);
         frames.pop().unwrap()
     }
 
     /// Frame after frame with the same renderer, each as one of `cameras` sees it. With
-    /// `occlusion_culling` or without.
+    /// occlusion culling from so many hidden triangles on, or without.
     fn draw_frames(
         &self,
         cameras: &[Mat4],
         detail: Option<PatchDetail>,
-        occlusion_culling: bool,
+        occlusion_pays: Option<u64>,
     ) -> Vec<Drawn> {
         let (width, height) = (WIDTH * self.finer, HEIGHT * self.finer);
         let mut renderer = Renderer::new(self.device, FORMAT);
-        renderer.use_occlusion_culling(occlusion_culling);
+        renderer.use_occlusion_culling(occlusion_pays.is_some());
         let mut view = DrawView {
             view_projection: cameras[0],
             world: Affine3A::IDENTITY,
@@ -350,6 +352,9 @@ impl<'a> Scene<'a> {
                 view.view_projection,
                 None,
             );
+            if let Some(triangles) = occlusion_pays {
+                renderer.stage.occlusion_pays_from(triangles);
+            }
             for _ in 0..2 {
                 renderer.stage.clear();
                 renderer.stage.prepare_view(
@@ -424,6 +429,7 @@ impl<'a> Scene<'a> {
                 pixels,
                 triangles: renderer.stage.triangles(0).unwrap(),
                 looked_at: renderer.stage.looked_at(0).unwrap(),
+                hidden: renderer.stage.hidden_triangles(),
             });
         }
         drawn
@@ -2020,6 +2026,10 @@ fn behind_a_wall() -> (ReferenceRow, Vec<Mat4>) {
         perspective * Mat4::look_at_rh(eye, to, Vec3::Y)
     };
     let cameras = vec![
+        // Until it is known that occlusion culling pays.
+        camera(0.0, 0.0),
+        camera(0.0, 0.0),
+        camera(0.0, 0.0),
         camera(0.0, 0.0),
         camera(0.0, 0.0),
         camera(0.0, 0.0),
@@ -2075,14 +2085,14 @@ fn nothing_which_is_hidden_is_missing() {
         if name == "placed" {
             scene.place(&worlds);
         }
-        let all = scene.draw_frames(&cameras, detail, false);
-        let seen = scene.draw_frames(&cameras, detail, true);
+        let all = scene.draw_frames(&cameras, detail, None);
+        let seen = scene.draw_frames(&cameras, detail, Some(1));
         for (frame, (all, seen)) in all.iter().zip(&seen).enumerate() {
             let pixels = seen.pixels.iter().zip(&all.pixels);
             let differ = pixels.filter(|(a, b)| a != b).count();
             eprintln!(
-                "{name}, frame {frame}: {differ} pixels differ, {} of {} triangles first",
-                seen.triangles, all.triangles
+                "{name}, frame {frame}: {differ} pixels differ, {} of {} triangles first, {:?} hidden",
+                seen.triangles, all.triangles, seen.hidden
             );
             // Two which are as deep at a pixel are drawn in any order.
             assert!(
@@ -2091,16 +2101,17 @@ fn nothing_which_is_hidden_is_missing() {
             );
         }
         // Most is hidden as long as the camera stays.
-        assert!(seen[2].triangles * 2 < all[2].triangles, "{name}");
+        assert!(seen[5].triangles * 2 < all[5].triangles, "{name}");
         // And then a lot was left out at first which is seen.
-        assert!(seen[8].triangles * 10 < all[8].triangles * 9, "{name}");
-        assert!(covered(&all[8]) > 1000, "{name}");
+        assert!(seen[11].triangles * 10 < all[11].triangles * 9, "{name}");
+        assert!(covered(&all[11]) > 1000, "{name}");
     }
 }
 
-/// Where little is hidden nothing is tested, but for a frame now and then.
+/// Where little is hidden all is drawn at once, but for a frame now and then, and where enough
+/// is it stays on.
 #[test]
-fn a_scene_which_hides_little_is_only_tried() {
+fn occlusion_culling_is_only_on_where_it_pays() {
     let Some((device, queue)) = device() else {
         return;
     };
@@ -2110,14 +2121,23 @@ fn a_scene_which_hides_little_is_only_tried() {
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
     let detail = (drawable.detail)(&shape);
     let (wall, cameras) = behind_a_wall();
-    // Fewer than it takes, though all are hidden.
     let mut scene = Scene::new(&device, &queue, drawable, &twigs(12_000), shape);
     scene.wall = Some(wall);
-    let all = scene.draw_frames(&cameras[..1], detail, false)[0].triangles;
-    let drawn = scene.draw_frames(&[cameras[0]; 50], detail, true);
-    let tried: Vec<usize> = (0..drawn.len())
-        .filter(|&frame| drawn[frame].triangles != all)
-        .collect();
-    // The first frame has nothing to test against, and one makes that after it rested.
-    assert_eq!(tried, [1, 19, 37]);
+    let all = scene.draw_frames(&cameras[..1], detail, None)[0].triangles;
+    let tested = |pays: u64| {
+        let drawn = scene.draw_frames(&[cameras[0]; 80], detail, Some(pays));
+        let hidden = drawn.last().unwrap().hidden.unwrap();
+        let tested = (0..drawn.len()).filter(|&frame| drawn[frame].triangles != all);
+        (tested.collect::<Vec<_>>(), hidden)
+    };
+    let (always, hidden) = tested(1);
+    eprintln!("{hidden} of {all} hidden");
+    assert!(hidden > 0 && hidden <= u64::from(all));
+    let (rarely, _) = tested(hidden + 1);
+    // The frame before each makes what it tests against.
+    assert_eq!(rarely, [1, 37, 73]);
+    // Two wait for the first count, and one makes depth mips again.
+    let expected: Vec<_> = [1].into_iter().chain(4..80).collect();
+    assert_eq!(always, expected);
+    assert_eq!(tested(hidden).0, expected);
 }

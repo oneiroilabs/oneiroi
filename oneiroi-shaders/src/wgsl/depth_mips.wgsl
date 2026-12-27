@@ -6,9 +6,6 @@
 @group(0) @binding(1) var depth_sampler: sampler;
 @group(0) @binding(2) var<uniform> occlusion_frame: OcclusionFrame;
 @group(0) @binding(3) var depth_mips: texture_storage_2d_array<r32float, read_write>;
-@group(1) @binding(0) var<storage, read_write> occlusion_state: OcclusionState;
-// The arguments of the two dispatches.
-@group(1) @binding(1) var<storage, read_write> dispatches: array<u32, 6>;
 
 // Threads of a workgroup each way.
 const ACROSS: u32 = 16u;
@@ -88,34 +85,4 @@ fn cs_rest(
         }
     }
     reduce(AT_ONCE, id.xy, lane.xy, value);
-}
-
-// Whether the depth mips are made in this frame, and whether the next one tests against them.
-// That takes time in any scene and only saves some where much is hidden. So where little was,
-// both rest for a while, and then the scene is tried again. Nothing but the GPU knows: the CPU
-// would have to wait for it.
-@compute @workgroup_size(1)
-fn cs_decide() {
-    let tested = occlusion_state.there[occlusion_frame.last] != 0u;
-    let pays = atomicExchange(&occlusion_state.hidden, 0u) >= OCCLUSION_PAYS;
-    var there = false;
-    if (tested) {
-        there = pays;
-        occlusion_state.rests = select(OCCLUSION_RESTS, 0u, pays);
-    } else if (occlusion_state.rests > 0u) {
-        occlusion_state.rests--;
-    } else {
-        there = true;
-    }
-    occlusion_state.there[occlusion_frame.now] = u32(there);
-    // What was left out is tested against them in any case.
-    let made = u32(tested || there);
-    let first = (occlusion_frame.size + 63u) / 64u;
-    let rest = (first + 31u) / 32u;
-    dispatches[0] = first.x * made;
-    dispatches[1] = first.y;
-    dispatches[2] = 1u;
-    dispatches[3] = rest.x * made;
-    dispatches[4] = rest.y;
-    dispatches[5] = 1u;
 }

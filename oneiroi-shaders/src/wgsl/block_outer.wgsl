@@ -14,7 +14,7 @@ fn cs_outer(
     @builtin(local_invocation_index) lane: u32,
 ) {
     let index = (id.x + id.y * WORKGROUPS_PER_ROW) * 64u + lane;
-    if (index >= args.outer * args.inner_clusters || nothing_hidden()) {
+    if (index >= args.outer * args.inner_clusters) {
         return;
     }
     let outer = index / args.inner_clusters;
@@ -22,14 +22,15 @@ fn cs_outer(
     let place = outer_place(outer);
     let around = clusters[args.clusters + args.sections.count + cluster];
     let seen = cluster_seen(cluster_at(around, place));
+    let units = min(args.inner_units - cluster * 64u, 64u);
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
-        count_hidden_units(lane, 64u, seen.pixels);
+        count_hidden_units(lane, units, seen.pixels);
         return;
     }
     let at = atomicAdd(&work.outer_seen, 1u);
     if (at < args.outer_room) {
         work.list[args.outer_list + at] = index;
-        atomicAdd(&work.outer_units, min(args.inner_units - cluster * 64u, 64u));
+        atomicAdd(&work.outer_units, units);
         ask_for(at + 1u);
     }
 }

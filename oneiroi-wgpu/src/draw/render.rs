@@ -145,23 +145,16 @@ impl DrawStage {
     /// [`DrawStage::record_before`], but what was hidden in the last frame is left out.
     /// [`DrawStage::record_again`] has to follow after the draw, or things may be missing.
     pub fn record_first(&self, encoder: &mut wgpu::CommandEncoder, shadows: bool) {
-        if let Some(occlusion) = &self.occlusion {
-            occlusion.begin();
-        }
         self.record_for(encoder, shadows, OcclusionTest::Last);
     }
 
     /// Finds what [`DrawStage::record_first`] left out though it is seen, once all else is drawn
-    /// into the depth buffer of [`DrawStage::cull_occluded`]. [`DrawStage::draw_again_in`]
-    /// draws it, on top of what is there.
-    pub fn record_again(&self, encoder: &mut wgpu::CommandEncoder) {
-        let Some(occlusion) = &self.occlusion else {
-            return;
-        };
-        occlusion.record_mips(self, encoder);
-        let views = self.views.iter().enumerate();
-        let views = views.filter(|(_, view)| view.culls_occluded());
-        self.record_work(encoder, views, OcclusionTest::Now);
+    /// into the depth buffer of [`DrawStage::cull_occluded`], and what the next frame needs to
+    /// know. Call it after [`DrawStage::record_before`] too, if that drew into all of it.
+    /// Returns whether [`DrawStage::draw_again_in`]
+    /// has to draw what it found, on top of what is there.
+    pub fn record_again(&self, encoder: &mut wgpu::CommandEncoder) -> bool {
+        self.record_hidden(encoder)
     }
 
     /// Draws what [`DrawStage::record_again`] found, like [`DrawStage::draw_in`].

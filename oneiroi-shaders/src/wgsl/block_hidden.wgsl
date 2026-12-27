@@ -17,15 +17,10 @@ fn count_hidden_references(lane: u32) {
     }
 }
 
-// Whether there is nothing to do.
-fn nothing_hidden() -> bool {
-    return all_drawn_before();
-}
-
 // Finds whether the first culling left out all of a unit. No packet of it says so.
 fn remember_hidden(unit: Unit) {
     if (occlusion_frame.test == TEST_NOW) {
         let section = clusters[args.clusters + unit.section];
-        left_out_cluster(cluster_at(section, unit.place));
+        left_out_cluster(cluster_at(section, unit.place), 0.0);
     }
 }

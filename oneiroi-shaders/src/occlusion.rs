@@ -8,16 +8,6 @@ use oneiroi_core::wgsl::{ShaderError, validate};
 /// squares of 4 pixels, the last in ones of 1024.
 pub const DEPTH_MIPS: usize = 9;
 
-/// The depth mips are only made while about that many references are hidden. On an RX 7800 XT
-/// making them and culling a second time take about as long as drawing so many.
-pub const OCCLUSION_PAYS: u32 = 1 << 14;
-
-/// For how many frames nothing is tested after fewer than that were hidden.
-pub const OCCLUSION_RESTS: u32 = 16;
-
-/// How many words the state has that the GPU keeps from frame to frame. All are 0 at first.
-pub const OCCLUSION_STATE_WORDS: u64 = 4;
-
 /// What a culling tests references against.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,20 +91,24 @@ impl OcclusionSight {
     }
 }
 
-/// The uniform of a view: where it was seen from in the last frame, and in this one.
+/// The uniform of a view.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct OcclusionArgs {
+    /// Where it was seen from in the last frame, and in this one.
     pub last: OcclusionSight,
     pub now: OcclusionSight,
+    /// How many triangles a reference has at least which is a quad, and one which is not.
+    pub triangles: [u32; 2],
+    /// References up to so many pixels across are quads, 0 if none are.
+    pub quad_pixels: f32,
+    pub _padding: u32,
 }
 
 /// What both the test and the shader of the depth mips know.
 fn frame() -> String {
     format!(
         "const DEPTH_MIPS: u32 = {DEPTH_MIPS}u;
-const OCCLUSION_PAYS: u32 = {OCCLUSION_PAYS}u;
-const OCCLUSION_RESTS: u32 = {OCCLUSION_RESTS}u;
 const TEST_LAST: u32 = {last}u;
 const TEST_NOW: u32 = {now}u;
 
@@ -125,15 +119,6 @@ struct OcclusionFrame {{
     last: u32,
     now: u32,
 }}
-
-struct OcclusionState {{
-    // Whether there are depth mips to test against, of either of the two frames.
-    there: array<u32, 2>,
-    // For how many frames there will be none.
-    rests: u32,
-    // About how many references were hidden.
-    hidden: atomic<u32>,
-}}
 ",
         last = OcclusionTest::Last as u32,
         now = OcclusionTest::Now as u32,
@@ -142,7 +127,8 @@ struct OcclusionState {{
 
 /// What culling asks to leave out what is hidden. Group 2 is bound for it: at 0
 /// [`OcclusionArgs`], at 1 [`OcclusionFrame`], at 2 the depth mips
-/// (`r32float`, a layer for each of two frames), at 3 the state.
+/// (`r32float`, a layer for each of two frames), at 3 a word
+/// which counts about how many times 64 triangles were hidden.
 pub(super) fn occlusion() -> String {
     format!("{}\n{}", frame(), include_str!("wgsl/occlusion.wgsl"))
 }
@@ -150,12 +136,10 @@ pub(super) fn occlusion() -> String {
 /// The shader which makes the depth mips.
 ///
 /// Bound in group 0: binding 0 the depth, 1 a sampler which does not filter, 2 an
-/// [`OcclusionFrame`] and 3 the depth mips. In group 1 at 0 the state, and at 1 the arguments
-/// of two dispatches.
+/// [`OcclusionFrame`] and 3 the depth mips.
 ///
-/// Entry points: `cs_decide`, a single workgroup which needs no more than group 1 and the
-/// frame, then `cs_first` and `cs_rest` by the arguments that wrote, which need no more
-/// than group 0.
+/// Entry points: `cs_first`, a workgroup for 64 by 64 pixels, and then `cs_rest`, one for 2048 by
+/// 2048.
 pub fn depth_mips() -> Result<String, ShaderError> {
     let mut wgsl = frame();
     let _ = writeln!(wgsl, "{}", include_str!("wgsl/depth_mips.wgsl"));
