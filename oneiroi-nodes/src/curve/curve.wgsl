@@ -34,18 +34,23 @@ fn curve_point(segment: CurveSegment, u: f32) -> CurvePoint {
 }
 
 fn curve_tangent(segment: CurveSegment, u: f32) -> vec3<f32> {
-    let velocity = curve_point(segment, u).velocity;
-    let len = length(velocity);
-    if (len > 1e-30) {
-        return velocity / len;
-    }
+    let point = curve_point(segment, u);
+    return curve_heading(segment, u, point);
+}
 
-    // The curve stands still here, e.g. at a clamped end. Look a bit ahead.
-    var nearby = u - 0.001;
-    if (u + 0.001 <= 1.0) {
-        nearby = u + 0.001;
+// The unit tangent at `u`, where `point` is. Where the curve stands still, e.g. at a
+// clamped end, it is where it starts to move to, or came from: the first
+// derivative which is not 0.
+fn curve_heading(segment: CurveSegment, u: f32, point: CurvePoint) -> vec3<f32> {
+    let speed = length(point.velocity);
+    if (speed > 1e-30) {
+        return point.velocity / speed;
     }
-    return curve_normalize_or_zero(curve_point(segment, nearby).velocity);
+    let m = segment.coefficients;
+    let second = m[0] * (3.0 * u) + m[1];
+    let bend = (second.xyz - second.w * point.position) * select(-1.0, 1.0, u < 1.0);
+    let third = m[0].xyz - m[0].w * point.position;
+    return curve_normalize_or_zero(select(third, bend, dot(bend, bend) > 1e-30));
 }
 
 // The first of the two vectors a normal is stored relative to.
@@ -142,10 +147,7 @@ fn curve_run(segment: CurveSegment, u: f32) -> CurveRun {
     let m = segment.coefficients;
     let point = curve_point(segment, u);
     let speed = length(point.velocity);
-    var tangent = point.velocity / speed;
-    if (speed <= 1e-30) {
-        tangent = curve_tangent(segment, u);
-    }
+    let tangent = curve_heading(segment, u, point);
     var first = curve_end_tangent(m[3], m[2]);
     var last = curve_end_tangent(m[0] + m[1] + m[2] + m[3], m[0] * 3.0 + m[1] * 2.0 + m[2]);
     if (dot(first, first) <= 1e-30) {
