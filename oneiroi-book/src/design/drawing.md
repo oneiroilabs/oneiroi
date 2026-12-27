@@ -638,7 +638,8 @@ of 256 MiB.
 ### A city of bricks
 
 The city of the examples asks for more than a forest: its references are larger, and the walls
-behind the nearest one are all in view, as nothing leaves out what is hidden. It found most
+behind the nearest one are all in the direction of view. [Occlusion culling](#occlusion-culling) leaves
+most of them out. It found most
 of what is said above about thinning out:
 - **Walls lost bricks from about 40 meters on,** in diagonal bands of bare mortar. More room
   only moved that away, to about 130 meters with 2^21.
@@ -651,6 +652,76 @@ of what is said above about thinning out:
   at random places, so some of the mortar behind them shows.
 - **Elements are counted up to 2^32,** and stay there: a brick has 12 patches, so more than
   358 million of them have no true count, and are drawn all the same.
+
+## Occlusion culling
+
+Between the houses of a city a million bricks were drawn, of which about 5,800 are seen: the
+rest is behind the nearest walls. The frame spent most of its time on those. Now each frame
+is drawn in two parts:
+
+1. **What the last frame did not hide.** The culling tests every sphere it looks at against
+   the **depth mips** of the last frame: mips of its depth buffer, in which each texel has the
+   farthest depth of those it stands for. What is behind that, from where the camera was
+   then, is left out.
+2. **What came into view.** From the depth buffer after that the depth mips of this frame are
+   made. Of what was left out, all is drawn now which those do not hide.
+
+- **Nothing is missing, however fast the camera moves.** What the last frame says only
+  decides in which of the two parts something is drawn. A test compares both ways pixel by
+  pixel while a camera steps out from behind a wall, for every way references are kept.
+- **It leaves out whole units and clusters,** and so never reads their rows. The room of
+  [what is seen](#fixed-room-for-what-is-seen) is left to what really is.
+- **Nothing is kept of what was left out.** The second part tests against both depth mips and
+  finds the same again. A list would have to have room for all references which are
+  hidden, and those are most of them. Whatever is in a hidden sphere has to be hidden by
+  itself as well, so the test only has steps which hold for any smaller sphere.
+- **Both parts use the same buffers.** Nothing reads the lists and the pieces of the first
+  draw any more once it is done, so the second one only takes time where it finds something.
+- **The CPU leaves it out where it does not pay.** The depth mips and the second part take time in
+  every scene, and where little is hidden they save none. So the culling counts about how many
+  triangles it left out, and from 2^19 on the next frames draw in two parts, until fewer than half as many
+  are hidden. Everywhere else two frames out of 36 or so try it, one which makes the depth mips and one
+  which tests against them. All others are exactly what they would be without: the same shaders, passes
+  and barriers.
+- **That count is read back, 4 bytes for each view, and nothing waits for it.** Only the CPU can leave
+  passes out: a pass without any work still has its barriers, and those took more time than
+  occlusion culling saves in a forest, see [below](#tried-or-rejected).
+  The count arrives some frames late, and until then all is drawn at once. However late it is, that only costs time and never changes a picture.
+- **Each view counts for itself.** Dispatches which write to the same buffer wait for each other, so
+  one count for all of them put every view behind the one before.
+- **Its shaders are compiled in the background** once a scene has enough references, and until they are
+  there all is drawn at once.
+- **Only views of 8192 references and more take part,** and only those whose references are kept
+  as rows or places. All others are drawn first, and hide what is behind them.
+  References [on points](scatter.md) are made by each view for itself, so they would have to be made twice.
+- **Two dispatches make all depth mips.** Each workgroup reads 64 by 64 pixels and goes on with what its
+  own threads found, five mips at once, so there is one barrier and not one for each mip. That and
+  `textureGather` instead of single reads are what AMD's RDNA Performance Guide asks for.
+- **They are in a texture,** the smaller mips next to the first one, not in a buffer: culling places in places
+  binds 7 storage buffers already, and the device of the editor allows 8.
+- **Shadow maps are not culled that way.** What the camera can not see may still cast a shadow.
+
+On an RX 7800 XT with its clock held, at 1440p, from the first pass of a frame to the last:
+
+| µs | Before | Now | |
+|---|---:|---:|---:|
+| City, inside | 5364 | 1873 | -65 % |
+| City, inside, a billion bricks | 8477 | 2312 | -73 % |
+| City, across | 2535 | 1481 | -42 % |
+| City, close | 1669 | 1210 | -27 % |
+| City, overview | 1262 | 1096 | -13 % |
+| Forest, across | 1182 | 1196 | +1 % |
+| Forest, overview | 884 | 896 | +1 % |
+| Meadow, across | 745 | 749 | +1 % |
+| Palace, overview | 145 | 146 | 0 % |
+
+Where it does not pay, the frame which tries it takes 0.13 to 0.27 ms longer than the others, less than
+twice a second at 60 frames a second. A camera which moves through the city takes 1.50 instead of
+3.92 ms, and through the forest 2.01 instead of 1.99.
+
+With 13 % the overview of the city gains the least of what is above 2^19, at 680 thousand triangles
+hidden, and the forest with 150 thousand would lose: culling and drawing twice takes it
+0.22 ms. So the number is between those.
 
 ## Values larger than a binding
 
@@ -733,6 +804,8 @@ saves about 1 ms per frame in the meadow.
 | Dividing once for a workgroup | A block may end inside of one, and telling its two places apart took more instructions than it saved |
 | The random number of each reference for which ones stay of far places | It can not be turned around, so every reference in every far place has to be looked at |
 | Room for the count of the last frame | It takes a readback, and the first frame after a cut would have holes |
+| Letting the GPU decide when to cull what is hidden, with indirect dispatches | Passes and barriers stay where nothing is dispatched. On an RX 7800 XT at 1440p the meadow took 15 % longer and the forests 28 %, though nothing was tested in 16 of 18 frames |
+| Counting hidden references for that instead of triangles | A forest hides many which are a quad of 2 triangles each, and drawing those takes next to no time |
 | Dispatches of all steps one after the other in one pass | Each view would wait for the one before it at every step |
 | A row for each list of places in the shaders which draw | A reference which reads three rows instead of two takes 166 instead of 97 vector instructions and 14 instead of 10 reads (compiler statistics), in every corner, and the shader loops or branches for everyone. [Places in places](#places-in-places) are put together before instead |
 | The finished transform of each visible reference | More than 20 MB for each view and value, also for those without outer places |
@@ -754,6 +827,8 @@ with `select` now.
 
 ## Next
 
+- **Occlusion culling in Bevy and Godot.** For Bevy the draw stage has all of it, but the pass of
+  Bevy we draw into would have to be there twice. Godot culls with shaders of its own.
 - **Quads for values in many places,** as those of few references in Bevy and all in Godot: a
   table with what is known of each shape instead of a uniform.
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they

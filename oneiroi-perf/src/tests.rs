@@ -633,6 +633,10 @@ fn times_take_the_median_frame_and_add_up_a_pass_run_twice() {
         ("Shadow", 10.0, 12.0),
     ]);
     assert_eq!(times.length("Shadow"), Some(7.0));
+    // One of four frames has it.
+    assert!(times.is_usual("Prepass") && !times.is_usual("Shadow"));
+    let kept = crate::history::Kept::of(&run_of([times], &[])).unwrap();
+    assert!(kept.passes.contains_key("Prepass") && !kept.passes.contains_key("Shadow"));
     // Only after all before it are done is the device idle.
     let mut overlapping = Times::default();
     overlapping.push([("A", 0.0, 9.0), ("B", 1.0, 2.0), ("C", 10.0, 11.0)]);

@@ -134,6 +134,16 @@ impl Times {
         )
     }
 
+    /// Whether at least half of the frames have a pass called `name`.
+    pub fn is_usual(&self, name: &str) -> bool {
+        let label = self.labels.iter().position(|label| label == name);
+        let with = self.ranges().filter(|frame| {
+            let mut own = self.label[frame.clone()].iter();
+            own.any(|&own| Some(own) == label)
+        });
+        2 * with.count() >= self.frames.len()
+    }
+
     /// From the start of the first pass of a frame to the end of the last:
     /// the median of all frames.
     pub fn whole(&self) -> Option<f64> {
