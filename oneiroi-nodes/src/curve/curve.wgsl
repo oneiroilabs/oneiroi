@@ -120,15 +120,45 @@ fn curve_turn(from_: vec3<f32>, to: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return curve_reference_normal(to);
 }
 
-fn curve_pose(segment: CurveSegment, u: f32) -> CurvePose {
-    let position = curve_point(segment, u).position;
-    let tangent = curve_tangent(segment, u);
+// Where the shortest rotation from the direction `from_`, of any length, to
+// the unit `tangent` takes `normal`, up to a multiple of `tangent`. As `normal` is
+// orthogonal to `from_`, all but one fraction of the rotation falls away.
+fn curve_carried(from_: vec3<f32>, tangent: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let whole = length(from_) + dot(from_, tangent);
+    // Half a turn: the normal is orthogonal to both, and stays.
+    if (whole <= 1e-6 * length(from_)) {
+        return normal;
+    }
+    return normal - from_ * (dot(tangent, normal) / whole);
+}
 
-    let ends = curve_end_tangents(segment);
-    let start = curve_rotate_arc(ends[0], tangent, segment.rmf_start_normal);
-    let end = curve_rotate_arc(ends[1], tangent, segment.rmf_end_normal);
-    let blended = mix(start, end, u);
+struct CurveRun {
+    pose: CurvePose,
+    speed: f32,
+}
 
+// The pose at `u` and how fast the curve runs there, out of one evaluation.
+fn curve_run(segment: CurveSegment, u: f32) -> CurveRun {
+    let m = segment.coefficients;
+    let point = curve_point(segment, u);
+    let speed = length(point.velocity);
+    var tangent = point.velocity / speed;
+    if (speed <= 1e-30) {
+        tangent = curve_tangent(segment, u);
+    }
+    var first = curve_end_tangent(m[3], m[2]);
+    var last = curve_end_tangent(m[0] + m[1] + m[2] + m[3], m[0] * 3.0 + m[1] * 2.0 + m[2]);
+    if (dot(first, first) <= 1e-30) {
+        first = curve_tangent(segment, 0.0);
+    }
+    if (dot(last, last) <= 1e-30) {
+        last = curve_tangent(segment, 1.0);
+    }
+    let blended = mix(
+        curve_carried(first, tangent, segment.rmf_start_normal),
+        curve_carried(last, tangent, segment.rmf_end_normal),
+        u,
+    );
     var normal = blended - tangent * dot(blended, tangent);
     let len = length(normal);
     if (len > 1e-30) {
@@ -136,9 +166,11 @@ fn curve_pose(segment: CurveSegment, u: f32) -> CurvePose {
     } else {
         normal = curve_reference_normal(tangent);
     }
-    let binormal = curve_normalize_or_zero(cross(tangent, normal));
+    return CurveRun(CurvePose(point.position, tangent, normal, cross(tangent, normal)), speed);
+}
 
-    return CurvePose(position, tangent, normal, binormal);
+fn curve_pose(segment: CurveSegment, u: f32) -> CurvePose {
+    return curve_run(segment, u).pose;
 }
 
 fn curve_speed(segment: CurveSegment, u: f32) -> f32 {

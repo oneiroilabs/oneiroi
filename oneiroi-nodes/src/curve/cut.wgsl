@@ -10,26 +10,6 @@ fn sweep_cut(offset: vec3<f32>, tangent: vec3<f32>, miter: vec4<f32>) -> f32 {
     return -dot(offset, miter.xyz) / facing;
 }
 
-struct SweepCap {
-    pose: CurvePose,
-    scale: f32,
-    facing: vec3<f32>,
-}
-
-// Where a cap is and how far out its point at `u` is, the same as `cap` on
-// the CPU.
-fn sweep_cap(segment: CurveSegment, kind: u32, u: f32) -> SweepCap {
-    let at_end = kind == PatchKind_End;
-    let pose = curve_pose(segment, select(0.0, 1.0, at_end));
-    var scale = 0.0;
-    if (kind == PatchKind_Start) {
-        scale = u;
-    } else if (kind == PatchKind_End) {
-        scale = 1.0 - u;
-    }
-    return SweepCap(pose, scale, select(-pose.tangent, pose.tangent, at_end));
-}
-
 // The scale `a + b u + c u² + d u³` at `u`, and how fast it changes.
 fn sweep_scale(scale: vec4<f32>, u: f32) -> vec2<f32> {
     return vec2<f32>(
@@ -63,18 +43,18 @@ struct SweepRow {
 
 // The ring at `u` of a patch of `kind` which covers `span` of `spine`.
 fn sweep_row(spine: CurveSegment, kind: u32, span: vec2<f32>, scale: vec4<f32>, u: f32) -> SweepRow {
-    if (kind != PatchKind_Side) {
-        let cap = sweep_cap(spine, kind, u);
-        return SweepRow(cap.pose, 0.0, cap.scale, 0.0, cap.facing);
-    }
-    let t = mix(span.x, span.y, u);
+    // One evaluation for sides and caps: both can be in the same wave.
+    let side = kind == PatchKind_Side;
+    let at_end = kind == PatchKind_End;
+    let run = curve_run(spine, select(select(0.0, 1.0, at_end), mix(span.x, span.y, u), side));
     let sized = sweep_scale(scale, u);
+    let far = select(select(0.0, u, kind == PatchKind_Start), 1.0 - u, at_end);
     return SweepRow(
-        curve_pose(spine, t),
-        curve_speed(spine, t) * (span.y - span.x),
-        sized.x,
+        run.pose,
+        run.speed * (span.y - span.x),
+        select(far, sized.x, side),
         sized.y,
-        vec3<f32>(0.0),
+        select(-run.pose.tangent, run.pose.tangent, at_end),
     );
 }
 
