@@ -19,6 +19,6 @@ fn cluster_seen(cluster: Cluster) -> ClusterSeen {
     if (nearest <= cluster.largest * args.sight.lengths.z) {
         return NOT_IN_A_CLUSTER;
     }
-    let pixels = cluster.largest * args.sight.lengths.y / nearest * args.viewport.y;
+    let pixels = cluster.largest * args.sight.lengths.y / nearest * args.viewport.y;{left_out}
     return ClusterSeen(true, pixels);
 }

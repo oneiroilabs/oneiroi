@@ -55,6 +55,8 @@ const BLOCK_UNITS: &str = include_str!("wgsl/block_units.wgsl");
 const BLOCK_OUTER: &str = include_str!("wgsl/block_outer.wgsl");
 const BLOCK_OPENED_ROWS: &str = include_str!("wgsl/block_opened_rows.wgsl");
 const BLOCK_OPENED_PLACES: &str = include_str!("wgsl/block_opened_places.wgsl");
+const BLOCK_HIDDEN: &str = include_str!("wgsl/block_hidden.wgsl");
+const BLOCK_NOT_HIDDEN: &str = include_str!("wgsl/block_not_hidden.wgsl");
 const BLOCK_INNER: &str = include_str!("wgsl/block_inner.wgsl");
 /// The lists of visible references, see [`VISIBLE_HEADER`].
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
@@ -585,8 +587,11 @@ pub enum Culled {
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, wrapped at
 /// [`WORKGROUPS_PER_ROW`], and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
-pub fn cull(culled: Culled) -> Result<String, ShaderError> {
-    let wgsl = cull_with(culled, "", SEEN_FROM_FRONT);
+///
+/// With `occlusion` it leaves out what is hidden as well, see `wgsl/occlusion.wgsl`, and takes
+/// the bindings of that in group 2.
+pub fn cull(culled: Culled, occlusion: bool) -> Result<String, ShaderError> {
+    let wgsl = cull_with(culled, "", SEEN_FROM_FRONT, occlusion);
     validate("cull", &wgsl)?;
     Ok(wgsl)
 }
@@ -596,7 +601,7 @@ pub fn cull(culled: Culled) -> Result<String, ShaderError> {
 /// [`around_of`](super::around_of) the camera, and `sight` [`Sight::around`] that. Those thinned out are the same the
 /// camera sees fewer of, so that their shadows fit them.
 pub fn cull_around() -> Result<String, ShaderError> {
-    let wgsl = cull_with(Culled::Placed, AROUND, SEEN_FROM_ALL_SIDES);
+    let wgsl = cull_with(Culled::Placed, AROUND, SEEN_FROM_ALL_SIDES, false);
     validate("cull around", &wgsl)?;
     Ok(wgsl)
 }
@@ -620,9 +625,20 @@ const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(args.view_project
 /// `visible_of`: whether something is drawn, and how, of which `radius` around `center` is
 /// a sphere, `scale` times as large as its shape. `place` says when it is thinned out,
 /// see `thin.wgsl`.
-fn visible_of(sight: &str) -> String {
+fn visible_of(sight: &str, occlusion: bool) -> String {
+    let (tests, left_out) = match occlusion {
+        true => (
+            super::occlusion::occlusion(),
+            "
+    if (left_out(center, radius * size) || drawn_before()) {
+        return none;
+    }",
+        ),
+        false => (String::new(), ""),
+    };
     format!(
         "{PCG}
+{tests}
 {THIN}
 const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
 {VISIBLE}
@@ -636,7 +652,7 @@ fn visible_of(center: vec3<f32>, radius: f32, scale: f32, place: f32) -> Visible
         if (size <= 0.0 || pixels * size < args.min_pixels) {{
             return none;
         }}
-    }}
+    }}{left_out}
     return Visible(visible_list(seen_at, radius * size, scale * size), size);
 }}
 "
@@ -644,7 +660,16 @@ fn visible_of(center: vec3<f32>, radius: f32, scale: f32, place: f32) -> Visible
 }
 
 /// `cluster_seen`, of what the camera sees or of all `around` it.
-fn cluster_seen(around: bool) -> String {
+fn cluster_seen(around: bool, occlusion: bool) -> String {
+    let left_out = match occlusion {
+        true => {
+            "
+    if (left_out_cluster(cluster)) {
+        return ClusterSeen(false, pixels);
+    }"
+        }
+        false => "",
+    };
     let (seen, unseen) = match around {
         false => (
             "    let at = sight_of(cluster.center);",
@@ -658,9 +683,23 @@ fn cluster_seen(around: bool) -> String {
     CLUSTER_SEEN
         .replace("{seen}", seen)
         .replace("{unseen}", unseen)
+        .replace("{left_out}", left_out)
 }
 
-fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
+fn cull_with(culled: Culled, view: &str, sight: &str, occlusion: bool) -> String {
+    let (stops, counts) = match occlusion {
+        true => (
+            "    if (all_drawn_before()) {
+        return;
+    }
+",
+            "    if (lane == 0u) {
+        count_hidden(64u);
+    }
+",
+        ),
+        false => ("", ""),
+    };
     let row = &ReferenceRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
@@ -675,13 +714,13 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
         Culled::Rows | Culled::Placed => ("", "", "", "", "", ""),
         Culled::Clustered => (
             "@group(1) @binding(0) var<storage, read> clusters: array<Cluster>;",
-            &*cluster_seen(false),
+            &*cluster_seen(false, occlusion),
             "    var cluster = NOT_IN_A_CLUSTER;
     if (index - lane < args.rows) {
         cluster = cluster_seen(clusters[workgroup]);
     }
     if (!cluster.any) {
-        return;
+{counts}        return;
     }
 ",
             ", cluster: ClusterSeen",
@@ -726,7 +765,8 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
         ),
     };
     cull_inputs(out, row);
-    let visible_of = visible_of(sight);
+    let cluster = cluster.replace("{counts}", counts);
+    let visible_of = visible_of(sight, occlusion);
     let _ = writeln!(
         out,
         "@group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
@@ -770,11 +810,11 @@ fn cs_cull(
     @builtin(workgroup_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {{
-    // The workgroups are wrapped.
+{stops}    // The workgroups are wrapped.
     let workgroup = id.x + id.y * WORKGROUPS_PER_ROW;
     let index = workgroup * 64u + lane;
 {cluster}    let found = look_for(index{argument});
-    let taken = visible_take(lane, found.list, 1u);
+{counts}    let taken = visible_take(lane, found.list, 1u);
     if (found.list != NOT_VISIBLE) {{
         visible_put(index, found, taken, args.rows);
     }}
@@ -918,12 +958,15 @@ struct BlockArgs {{
 ///
 /// [`BlockArgs::inner_clusters`]: super::BlockArgs::inner_clusters
 /// [`BlockArgs::opened`]: super::BlockArgs::opened
-pub fn cull_blocks(outer: bool) -> Result<String, ShaderError> {
+///
+/// With `occlusion` it leaves out what is hidden as well, like [`cull`]. The second time in a
+/// frame the first two words stay of what is zero before.
+pub fn cull_blocks(outer: bool, occlusion: bool) -> Result<String, ShaderError> {
     let units = match outer {
         true => format!("{SIMILARITY_WGSL}\n{BLOCK_OUTER}\n{BLOCK_OPENED_ROWS}"),
         false => BLOCK_UNITS.into(),
     };
-    cull_blocks_with(&units, false)
+    cull_blocks_with(&units, false, occlusion)
 }
 
 /// [`cull_blocks`] for a view which draws references in [pieces](super::draw_pieces), as those
@@ -946,11 +989,11 @@ const PLACE_WORDS: u32 = {PLACE_WORDS}u;
 const PLACES_ACROSS: u32 = {PLACES_ACROSS}u;
 {SIMILARITY_WGSL}\n{BLOCK_OUTER}\n{BLOCK_OPENED_PLACES}"
     );
-    cull_blocks_with(&units, around)
+    cull_blocks_with(&units, around, false)
 }
 
 /// The shader of [`cull_blocks`] which finds the units with `units`.
-fn cull_blocks_with(units: &str, around: bool) -> Result<String, ShaderError> {
+fn cull_blocks_with(units: &str, around: bool, occlusion: bool) -> Result<String, ShaderError> {
     let row = &ReferenceRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
@@ -958,6 +1001,10 @@ fn cull_blocks_with(units: &str, around: bool) -> Result<String, ShaderError> {
     let (view, sight) = match around {
         true => (AROUND, SEEN_FROM_ALL_SIDES),
         false => ("", SEEN_FROM_FRONT),
+    };
+    let hidden = match occlusion {
+        true => BLOCK_HIDDEN,
+        false => BLOCK_NOT_HIDDEN,
     };
     let _ = writeln!(
         wgsl,
@@ -970,9 +1017,10 @@ const MOST_SEEN: u32 = {MOST_SEEN}u;
 {}
 {}
 {BLOCKS}
+{hidden}
 {units}",
-        visible_of(sight),
-        cluster_seen(around),
+        visible_of(sight, occlusion),
+        cluster_seen(around, occlusion),
     );
     validate("blocks", &wgsl)?;
     Ok(wgsl)

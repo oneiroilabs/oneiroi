@@ -2,11 +2,11 @@
 
 use std::ops::Range;
 
-use oneiroi_shaders::{LOD_DRAW_ARGS, LOD_DRAWS, LOD_MESH_ARGS};
+use oneiroi_shaders::{LOD_DRAW_ARGS, LOD_DRAWS, LOD_MESH_ARGS, OcclusionTest};
 
 use super::{
     DrawStage,
-    view::{Draw, Prepared},
+    view::{Draw, Prepared, View},
 };
 
 /// Draws what was prepared for a view into a pass which is begun already,
@@ -125,17 +125,58 @@ impl DrawStage {
     /// [`DrawStage::draw_depth_in`], in the same encoder. Views of the same type
     /// go through each step of the prepass together.
     pub fn record_before(&self, encoder: &mut wgpu::CommandEncoder, shadows: bool) {
+        self.record_for(encoder, shadows, OcclusionTest::Off);
+    }
+
+    fn record_for(&self, encoder: &mut wgpu::CommandEncoder, shadows: bool, test: OcclusionTest) {
         let views = self.views.iter().enumerate();
         self.record_work(
             encoder,
             views.filter(|(index, _)| shadows || !self.is_shadow_view(*index)),
+            test,
         );
+    }
+
+    /// Whether anything prepared leaves out what is hidden, see [`DrawStage::cull_occluded`].
+    pub fn culls_occluded(&self) -> bool {
+        self.occlusion.is_some() && self.views.iter().any(View::culls_occluded)
+    }
+
+    /// [`DrawStage::record_before`], but what was hidden in the last frame is left out.
+    /// [`DrawStage::record_again`] has to follow after the draw, or things may be missing.
+    pub fn record_first(&self, encoder: &mut wgpu::CommandEncoder, shadows: bool) {
+        if let Some(occlusion) = &self.occlusion {
+            occlusion.begin();
+        }
+        self.record_for(encoder, shadows, OcclusionTest::Last);
+    }
+
+    /// Finds what [`DrawStage::record_first`] left out though it is seen, once all else is drawn
+    /// into the depth buffer of [`DrawStage::cull_occluded`]. [`DrawStage::draw_again_in`]
+    /// draws it, on top of what is there.
+    pub fn record_again(&self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(occlusion) = &self.occlusion else {
+            return;
+        };
+        occlusion.record_mips(self, encoder);
+        let views = self.views.iter().enumerate();
+        let views = views.filter(|(_, view)| view.culls_occluded());
+        self.record_work(encoder, views, OcclusionTest::Now);
+    }
+
+    /// Draws what [`DrawStage::record_again`] found, like [`DrawStage::draw_in`].
+    pub fn draw_again_in(&self, pass: &mut wgpu::RenderPass<'_>) {
+        for view in self.views.iter().filter(|view| view.culls_occluded()) {
+            if let Some(prepared) = &view.prepared {
+                draw(pass, self, prepared);
+            }
+        }
     }
 
     /// [`DrawStage::record_before`] for view `index` alone.
     pub fn record_view(&self, index: usize, encoder: &mut wgpu::CommandEncoder) {
         let view = self.views.get(index).map(|view| (index, view));
-        self.record_work(encoder, view.into_iter());
+        self.record_work(encoder, view.into_iter(), OcclusionTest::Off);
     }
 
     /// Draws every view into a pass a host began, with a colour attachment

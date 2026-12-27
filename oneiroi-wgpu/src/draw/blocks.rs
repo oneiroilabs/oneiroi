@@ -12,7 +12,7 @@ use oneiroi_core::{
 };
 use oneiroi_shaders::{
     BLOCK_CLEARED, BlockArgs, BlockSections, CLUSTER_REFERENCES, CLUSTER_WORDS, Grids, LOD_GRIDS,
-    MOST_SEEN, NO_GRIDS, Sight, block_list_words,
+    MOST_SEEN, NO_GRIDS, OcclusionTest, Sight, block_list_words,
 };
 
 use super::{
@@ -21,6 +21,7 @@ use super::{
     clusters::ReferencesKey,
     cull::thin_pixels,
     grids::most_looked_at,
+    occlusion::occlusion_layout,
     prepare::Preparing,
     references::Referenced,
     uniforms::{BufferRange, UniformSlot},
@@ -40,9 +41,11 @@ pub(super) struct BlockPipelines {
     /// For places which are in places themselves. Compiled when a view has some for the
     /// first time, so that nobody else waits for it.
     outer: Arc<OnceLock<BlockShaders>>,
+    /// Both, leaving out what is hidden. Compiled when a view does so for the first time.
+    occluded: Arc<[OnceLock<BlockShaders>; 2]>,
 }
 
-/// One of the two versions of the shader.
+/// One of the versions of the shader.
 #[derive(Clone)]
 struct BlockShaders {
     layout: wgpu::BindGroupLayout,
@@ -56,7 +59,8 @@ struct BlockShaders {
     fit: wgpu::ComputePipeline,
     spread: wgpu::ComputePipeline,
     references: wgpu::ComputePipeline,
-    finish: wgpu::ComputePipeline,
+    /// Not for those which leave out what is hidden: these are never drawn with fixed steps.
+    finish: Option<wgpu::ComputePipeline>,
 }
 
 /// What there is only for places which are in places themselves.
@@ -150,15 +154,22 @@ impl Blocks {
 impl BlockPipelines {
     pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
         Self {
-            plain: BlockShaders::new(device, cache, false),
+            plain: BlockShaders::new(device, cache, false, false),
             outer: Default::default(),
+            occluded: Default::default(),
         }
     }
 }
 
 impl BlockShaders {
-    /// With `outer` for places which are in places themselves.
-    fn new(device: &wgpu::Device, cache: Option<&PipelineCache>, outer: bool) -> Self {
+    /// With `outer` for places which are in places themselves, with `occlusion` to leave out
+    /// what is hidden.
+    fn new(
+        device: &wgpu::Device,
+        cache: Option<&PipelineCache>,
+        outer: bool,
+        occlusion: bool,
+    ) -> Self {
         let module = |wgsl: Result<String, ShaderError>| {
             let wgsl = wgsl.expect("the shader is valid, a test checks it");
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -167,7 +178,7 @@ impl BlockShaders {
             });
             (wgsl, module)
         };
-        let blocks = module(oneiroi_shaders::cull_blocks(outer));
+        let blocks = module(oneiroi_shaders::cull_blocks(outer, occlusion));
         let find_module = module(oneiroi_shaders::block_clusters(outer));
         let layout = |label, entries: &[(u32, wgpu::BufferBindingType)]| {
             let entries: Vec<_> = entries
@@ -206,7 +217,11 @@ impl BlockShaders {
         let used = |entries: usize| entries - !outer as usize;
         let find_layout = layout("Oneiroi Block Clusters", &find[..used(find.len())]);
         let dispatch_layout = layout("Oneiroi Block Dispatch", &[(0, WRITE)]);
-        let layout = layout("Oneiroi Blocks", &all[..used(all.len())]);
+        // Only `cs_finish` writes the arguments of a draw. Without them there is room for what
+        // tells whether something is hidden: many devices have 8 storage buffers for a shader.
+        let mut all = all[..used(all.len())].to_vec();
+        all.retain(|(binding, _)| *binding != 4 || !occlusion);
+        let layout = layout("Oneiroi Blocks", &all);
         let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule),
                         layouts: &[Option<&wgpu::BindGroupLayout>],
                         entry| {
@@ -225,22 +240,28 @@ impl BlockShaders {
             })
         };
         let with_dispatch = [Some(&layout), Some(&dispatch_layout)];
+        let tests = occlusion.then(|| occlusion_layout(device));
+        // What looks at what may be hidden.
+        let looks = [Some(&layout), None, tests.as_ref()];
+        let looks = &looks[..if occlusion { 3 } else { 1 }];
+        let looks_with_dispatch = [Some(&layout), Some(&dispatch_layout), tests.as_ref()];
+        let looks_with_dispatch = &looks_with_dispatch[..if occlusion { 3 } else { 2 }];
         Self {
             find_clusters: pipeline(&find_module, &[Some(&find_layout)], "cs_clusters"),
             find_sections: pipeline(&find_module, &[Some(&find_layout)], "cs_sections"),
             units: match outer {
-                false => pipeline(&blocks, &[Some(&layout)], "cs_units"),
-                true => pipeline(&blocks, &[Some(&layout)], "cs_open"),
+                false => pipeline(&blocks, looks, "cs_units"),
+                true => pipeline(&blocks, looks, "cs_open"),
             },
             outer: outer.then(|| OuterShaders {
                 find_inner: pipeline(&find_module, &[Some(&find_layout)], "cs_inner"),
                 write_rows: pipeline(&find_module, &[Some(&find_layout)], "cs_rows"),
-                outer: pipeline(&blocks, &with_dispatch, "cs_outer"),
+                outer: pipeline(&blocks, looks_with_dispatch, "cs_outer"),
             }),
             fit: pipeline(&blocks, &with_dispatch, "cs_fit"),
             spread: pipeline(&blocks, &with_dispatch, "cs_spread"),
-            references: pipeline(&blocks, &[Some(&layout)], "cs_references"),
-            finish: pipeline(&blocks, &[Some(&layout)], "cs_finish"),
+            references: pipeline(&blocks, looks, "cs_references"),
+            finish: (!occlusion).then(|| pipeline(&blocks, &[Some(&layout)], "cs_finish")),
             layout,
             dispatch_layout,
             find_layout,
@@ -249,10 +270,11 @@ impl BlockShaders {
 }
 
 impl BlockPipelines {
-    fn of(&self, outer: bool) -> Option<&BlockShaders> {
-        match outer {
-            false => Some(&self.plain),
-            true => self.outer.get(),
+    fn of(&self, outer: bool, occlusion: bool) -> Option<&BlockShaders> {
+        match (outer, occlusion) {
+            (false, false) => Some(&self.plain),
+            (true, false) => self.outer.get(),
+            (outer, true) => self.occluded[outer as usize].get(),
         }
     }
 }
@@ -281,8 +303,13 @@ impl BlockWork {
         }
     }
 
-    pub(super) fn clear(&self, encoder: &mut wgpu::CommandEncoder) {
-        encoder.clear_buffer(&self.work, 0, Some(BLOCK_CLEARED * 4));
+    pub(super) fn clear(&self, encoder: &mut wgpu::CommandEncoder, test: OcclusionTest) {
+        // The second culling of a frame thins out no less than the first one.
+        let kept = match test {
+            OcclusionTest::Off | OcclusionTest::Last => 0,
+            OcclusionTest::Now => 2,
+        };
+        encoder.clear_buffer(&self.work, kept * 4, Some((BLOCK_CLEARED - kept) * 4));
         for dispatch in &self.dispatches {
             encoder.clear_buffer(&dispatch.args, 0, None);
         }
@@ -294,15 +321,17 @@ impl BlockWork {
     }
 
     /// Records step `step` of the culling. Each reads what the one before wrote, so all
-    /// views go through one of them together in a pass.
+    /// views go through one of them together in a pass. `frame` is where the
+    /// [`OcclusionFrame`](oneiroi_shaders::OcclusionFrame) is.
     pub(super) fn record(
         &self,
         step: BlockStep,
         pass: &mut wgpu::ComputePass<'_>,
         pipelines: &BlockPipelines,
+        frame: u32,
     ) {
         let shaders = pipelines
-            .of(self.outer.is_some())
+            .of(self.outer.is_some(), self.occlusion.is_some())
             .expect("made with the work");
         let first = match self.outer {
             None => BlockStep::Units,
@@ -312,6 +341,9 @@ impl BlockWork {
             self.record_clusters(pass, shaders);
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
+        if let Some(occlusion) = &self.occlusion {
+            pass.set_bind_group(2, occlusion, &[frame]);
+        }
         let [spread, references, open] = &self.dispatches;
         match step {
             BlockStep::Outer => {
@@ -346,8 +378,8 @@ impl BlockWork {
             BlockStep::References => {
                 pass.set_pipeline(&shaders.references);
                 pass.dispatch_workgroups_indirect(&references.args, 0);
-                if self.finishes {
-                    pass.set_pipeline(&shaders.finish);
+                if let Some(finish) = shaders.finish.as_ref().filter(|_| self.finishes) {
+                    pass.set_pipeline(finish);
                     pass.dispatch_workgroups(1, 1, 1);
                 }
             }
@@ -406,12 +438,14 @@ pub(super) fn opened_places(referenced: &Referenced<'_>) -> u32 {
 
 impl DrawStage {
     /// The shaders for places of a block, `outer` if those are in places themselves.
-    fn block_shaders(&self, device: &wgpu::Device, outer: bool) -> &BlockShaders {
+    /// With `occlusion` those which leave out what is hidden.
+    fn block_shaders(&self, device: &wgpu::Device, outer: bool, occlusion: bool) -> &BlockShaders {
         let pipelines = &self.cull.as_ref().expect("the view waited for it").blocks;
-        match outer {
-            false => &pipelines.plain,
-            true => (pipelines.outer)
-                .get_or_init(|| BlockShaders::new(device, self.source().cache, true)),
+        let make = || BlockShaders::new(device, self.source().cache, outer, occlusion);
+        match (outer, occlusion) {
+            (false, false) => &pipelines.plain,
+            (true, false) => pipelines.outer.get_or_init(make),
+            (outer, true) => pipelines.occluded[outer as usize].get_or_init(make),
         }
     }
 
@@ -424,7 +458,10 @@ impl DrawStage {
     ) -> BufferRange {
         let device = preparing.device;
         if self.views[preparing.index].blocks.is_none() {
-            let blocks = Blocks::new(device, self.block_shaders(device, true));
+            let blocks = Blocks::new(
+                device,
+                self.block_shaders(device, true, self.occlusion.is_some()),
+            );
             self.views[preparing.index].blocks = Some(blocks);
         }
         let blocks = self.views[preparing.index].blocks.as_mut();
@@ -450,6 +487,7 @@ impl DrawStage {
         referenced: &Referenced<'_>,
         grids: Option<&Grids>,
         draw: &Draw,
+        occlusion: Option<wgpu::BindGroup>,
     ) -> BlockWork {
         let index = preparing.index;
         let device = preparing.device;
@@ -506,7 +544,9 @@ impl DrawStage {
             _rest: [0; 3],
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
-        let pipelines = self.block_shaders(device, outer.is_some()).clone();
+        let pipelines = self
+            .block_shaders(device, outer.is_some(), occlusion.is_some())
+            .clone();
         let pipelines = &pipelines;
         let slot = &mut self.views[index];
         let culling = slot.culling.as_ref().expect("made with the references");
@@ -544,6 +584,7 @@ impl DrawStage {
             work: blocks.work.clone(),
             clusters: blocks.clusters.clone(),
             opened,
+            occlusion: occlusion.is_some(),
         };
         let bind_group = slot.blocks_bound.get(key, &mut self.bind_groups, |key| {
             let mut entries = vec![
@@ -551,11 +592,13 @@ impl DrawStage {
                 key.args.entry(1),
                 whole(2, &key.spheres),
                 whole(3, &key.visible),
-                whole(4, &culling.indirect),
                 whole(5, &key.work),
                 whole(6, &key.clusters),
             ];
             entries.extend(key.opened.as_ref().map(|opened| whole(7, opened)));
+            if !key.occlusion {
+                entries.push(whole(4, &culling.indirect));
+            }
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Oneiroi Blocks"),
                 layout: &pipelines.layout,
@@ -564,6 +607,7 @@ impl DrawStage {
         });
         BlockWork {
             bind_group,
+            occlusion,
             find,
             work: blocks.work.clone(),
             dispatches: blocks.dispatches.clone(),

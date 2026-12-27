@@ -8,6 +8,7 @@ mod cull;
 mod grids;
 mod lod;
 mod material;
+mod occlusion;
 mod pipelines;
 mod prepare;
 mod references;
@@ -161,6 +162,8 @@ pub struct DrawStage {
     /// How many times where the values of materials are was written.
     table_writes: usize,
     cull: Option<CullPipelines>,
+    /// See [`DrawStage::cull_occluded`].
+    occlusion: Option<occlusion::Occlusion>,
     /// The clusters of the references views show.
     clusters: Vec<std::sync::Weak<clusters::Clusters>>,
     /// The generators of references on points, by the name of the type of
@@ -185,8 +188,9 @@ pub struct DrawStage {
     queue: Option<wgpu::Queue>,
     /// The arguments of every view, uploaded together.
     uniforms: Mutex<uniforms::Uniforms>,
-    /// The views which went through the LOD prepass together last time.
-    kept_prepasses: Mutex<Vec<PrepassViews>>,
+    /// The views which went through the LOD prepass together last time, and those which did
+    /// so again after the first draw of a frame.
+    kept_prepasses: [Mutex<Vec<PrepassViews>>; 2],
     /// How long each pass takes, while benchmarks measure it.
     times: Option<times::PassTimes>,
 }
@@ -221,6 +225,7 @@ impl DrawStage {
             bind_groups: 0,
             table_writes: 0,
             cull: None,
+            occlusion: None,
             clusters: Vec::new(),
             scatter: HashMap::new(),
             drawables: Arc::default(),
@@ -232,7 +237,7 @@ impl DrawStage {
             device: None,
             queue: None,
             uniforms: Mutex::new(uniforms::Uniforms::new()),
-            kept_prepasses: Mutex::new(Vec::new()),
+            kept_prepasses: Default::default(),
             times: None,
         }
     }

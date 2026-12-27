@@ -4,7 +4,9 @@
 //! with one write per buffer, since each write costs a GPU copy. Bind groups
 //! bind the blocks at their offsets, so they stay from frame to frame.
 
-use oneiroi_shaders::{BlockArgs, CullArgs, DrawArgs, LodArgs, ReferenceArgs, ScatterArgs};
+use oneiroi_shaders::{
+    BlockArgs, CullArgs, DrawArgs, LodArgs, OcclusionArgs, ReferenceArgs, ScatterArgs,
+};
 
 /// What a slot of the block of a view holds.
 #[repr(u32)]
@@ -18,10 +20,12 @@ pub(super) enum UniformSlot {
     /// places of a block, or the [`ScatterArgs`] of references on points: a view does one of
     /// them.
     Cull,
+    /// The [`OcclusionArgs`] of a view which leaves out what is hidden.
+    Occlusion,
 }
 
 impl UniformSlot {
-    const COUNT: u64 = 3;
+    const COUNT: u64 = 4;
 }
 
 /// The largest arguments a slot holds.
@@ -33,6 +37,7 @@ const LARGEST: u64 = {
         size_of::<CullArgs>(),
         size_of::<BlockArgs>(),
         size_of::<ScatterArgs>(),
+        size_of::<OcclusionArgs>(),
     ];
     let mut largest = 0;
     let mut at = 0;
@@ -87,7 +92,7 @@ impl BufferRange {
 /// Views whose blocks share one buffer. Buffers are never made anew to
 /// grow, since views prepared earlier in a frame are already bound to
 /// theirs: more views get another buffer. At 256-byte slots one buffer is
-/// 192 KiB, and all views of a frame take one write up to 256 of them.
+/// 256 KiB, and all views of a frame take one write up to 256 of them.
 const VIEWS_PER_BUFFER: usize = 256;
 
 /// The arguments of all views: the buffers on the GPU, what they are to

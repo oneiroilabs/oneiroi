@@ -106,6 +106,8 @@ struct Scene<'a> {
     finer: u32,
     /// See [`AutoDetail::area`].
     scale: f32,
+    /// The shape once more in a view of its own, in front of the others.
+    wall: Option<ReferenceRow>,
 }
 
 impl<'a> Scene<'a> {
@@ -143,6 +145,7 @@ impl<'a> Scene<'a> {
             quads: false,
             finer: 1,
             scale: 1.0,
+            wall: None,
         }
     }
 
@@ -179,10 +182,23 @@ impl<'a> Scene<'a> {
     }
 
     fn draw(&self, view_projection: Mat4, detail: Option<PatchDetail>) -> Drawn {
+        let mut frames = self.draw_frames(&[view_projection], detail, true);
+        frames.pop().unwrap()
+    }
+
+    /// Frame after frame with the same renderer, each as one of `cameras` sees it. With
+    /// `occlusion_culling` or without.
+    fn draw_frames(
+        &self,
+        cameras: &[Mat4],
+        detail: Option<PatchDetail>,
+        occlusion_culling: bool,
+    ) -> Vec<Drawn> {
         let (width, height) = (WIDTH * self.finer, HEIGHT * self.finer);
         let mut renderer = Renderer::new(self.device, FORMAT);
-        let view = DrawView {
-            view_projection,
+        renderer.use_occlusion_culling(occlusion_culling);
+        let mut view = DrawView {
+            view_projection: cameras[0],
             world: Affine3A::IDENTITY,
             light: Vec3::new(0.3, 1.0, 0.5),
             color: Vec3::new(0.8, 0.7, 0.6),
@@ -240,20 +256,22 @@ impl<'a> Scene<'a> {
         });
         // The patches are seen from both sides, like leaves: where they are
         // not, whether they face away has to be looked for.
-        renderer.stage.use_material(
-            0,
-            Some(ViewMaterial {
-                wgsl: &self.material.as_str().into(),
-                structure: 1,
-                settings: MaterialSettings {
-                    faces: self.faces,
-                    lighting: Lighting::Unlit,
-                    ..Default::default()
-                },
-                values: &[],
-                images: &[],
-            }),
-        );
+        for index in 0..2 {
+            renderer.stage.use_material(
+                index,
+                Some(ViewMaterial {
+                    wgsl: &self.material.as_str().into(),
+                    structure: 1,
+                    settings: MaterialSettings {
+                        faces: self.faces,
+                        lighting: Lighting::Unlit,
+                        ..Default::default()
+                    },
+                    values: &[],
+                    images: &[],
+                }),
+            );
+        }
         // The first time only asks for the pipeline of the material.
         renderer.look_from(
             self.device,
@@ -313,60 +331,102 @@ impl<'a> Scene<'a> {
                 (self.drawable.placed(), DrawSource::Places(places))
             }
         };
-        for _ in 0..2 {
-            renderer.stage.clear();
-            renderer.stage.prepare_view(
-                0,
+        let wall = self.wall.map(|row| {
+            let words: Vec<u32> = bytemuck::pod_collect_to_vec(&[row]);
+            let buffer = (self.device).create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&words),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            (buffer, words.len() as u32)
+        });
+        let mut drawn = Vec::new();
+        for camera in cameras {
+            view.view_projection = *camera;
+            renderer.look_from(
                 self.device,
                 self.queue,
                 (width, height),
-                &drawable,
-                source,
-                &view,
+                view.view_projection,
+                None,
             );
-            renderer.stage.wait_for_pipelines();
-        }
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target,
-                resolve_target: None,
-                ops: Default::default(),
-                depth_slice: None,
-            })],
-            ..Default::default()
-        });
-        renderer.render_all(&mut encoder, &target, None);
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: None,
+            for _ in 0..2 {
+                renderer.stage.clear();
+                renderer.stage.prepare_view(
+                    0,
+                    self.device,
+                    self.queue,
+                    (width, height),
+                    &drawable,
+                    source,
+                    &view,
+                );
+                if let Some((rows, len)) = &wall {
+                    let wall = References {
+                        places: 0,
+                        outer: 0,
+                        rows: (rows, location(*len)),
+                        shape,
+                        min_pixels: 0.0,
+                        key: None,
+                    };
+                    renderer.stage.prepare_view(
+                        1,
+                        self.device,
+                        self.queue,
+                        (width, height),
+                        self.drawable,
+                        DrawSource::References(wall),
+                        &view,
+                    );
+                }
+                renderer.stage.wait_for_pipelines();
+            }
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    resolve_target: None,
+                    ops: Default::default(),
+                    depth_slice: None,
+                })],
+                ..Default::default()
+            });
+            renderer.render_all(&mut encoder, &target, None);
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 4),
+                        rows_per_image: None,
+                    },
                 },
-            },
-            texture.size(),
-        );
-        self.queue.submit([encoder.finish()]);
-        staging.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
-        while renderer.stage.counting() {
-            renderer.stage.receive_counts();
-            self.device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .unwrap();
+                texture.size(),
+            );
+            self.queue.submit([encoder.finish()]);
+            staging.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+            while renderer.stage.counting() {
+                renderer.stage.receive_counts();
+                self.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+            }
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{:?}",
+                renderer.stage.errors()
+            );
+            let pixels = bytemuck::pod_collect_to_vec(&staging.get_mapped_range(..).unwrap());
+            staging.unmap();
+            drawn.push(Drawn {
+                pixels,
+                triangles: renderer.stage.triangles(0).unwrap(),
+                looked_at: renderer.stage.looked_at(0).unwrap(),
+            });
         }
-        assert!(
-            renderer.stage.errors().is_empty(),
-            "{:?}",
-            renderer.stage.errors()
-        );
-        Drawn {
-            pixels: bytemuck::pod_collect_to_vec(&staging.get_mapped_range(..).unwrap()),
-            triangles: renderer.stage.triangles(0).unwrap(),
-            looked_at: renderer.stage.looked_at(0).unwrap(),
-        }
+        drawn
     }
 }
 
@@ -1943,4 +2003,121 @@ fn only_open_patches_have_a_single_step() {
         single_step_of(&Torus::REFERENCES, bytemuck::cast_slice(&tori)),
         None
     );
+}
+
+/// Twigs behind a wall, and cameras in front of it, beside it and back again.
+fn behind_a_wall() -> (ReferenceRow, Vec<Mat4>) {
+    let mut wall: ReferenceRow = bytemuck::Zeroable::zeroed();
+    wall.transform = Similarity {
+        rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
+        offset: Vec3::new(0.0, 4.0, 45.0),
+        scale: 9.0,
+    };
+    let perspective = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1);
+    let camera = |x: f32, turned: f32| {
+        let eye = Vec3::new(x, 4.0, 50.0);
+        let to = eye + Vec3::new(turned, 0.0, -1.0);
+        perspective * Mat4::look_at_rh(eye, to, Vec3::Y)
+    };
+    let cameras = vec![
+        camera(0.0, 0.0),
+        camera(0.0, 0.0),
+        camera(0.0, 0.0),
+        // Around the edge of the wall, a bit in every frame.
+        camera(0.5, 0.0),
+        camera(1.0, 0.0),
+        camera(1.5, -0.05),
+        camera(0.0, 0.3),
+        camera(0.0, 0.0),
+        // All at once.
+        camera(12.0, 0.0),
+        camera(12.4, 0.02),
+    ];
+    (wall, cameras)
+}
+
+/// References which are hidden are not drawn, and nobody can see that: not in the frame in which
+/// they come into view either, however they are kept.
+#[test]
+fn nothing_which_is_hidden_is_missing() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
+    let detail = (drawable.detail)(&shape);
+    let (wall, cameras) = behind_a_wall();
+    let single = twigs(70_005);
+    let (block, _) = placed_twice(90, 810, 1.0);
+    let (in_outer, _) = placed_thrice(9, 10, 810, 1.0);
+    let worlds: Vec<Affine3A> = (single.iter())
+        .map(|row| {
+            let at = row.transform;
+            Affine3A::from_scale_rotation_translation(
+                Vec3::splat(at.scale),
+                Quat::from_vec4(at.rotation.into()),
+                at.offset,
+            )
+        })
+        .collect();
+    for (name, rows, places, outer, known) in [
+        ("one by one", &single, 0, 0, false),
+        ("in clusters", &single, 0, 0, true),
+        ("placed", &single, 0, 0, false),
+        ("in a block", &block, 90, 0, true),
+        ("in places in places", &in_outer, 10, 9, true),
+    ] {
+        let mut scene = Scene::new(&device, &queue, drawable, rows, shape.clone());
+        (scene.in_places, scene.in_outer, scene.known) = (places, outer, known);
+        (scene.wall, scene.quads) = (Some(wall), true);
+        if name == "placed" {
+            scene.place(&worlds);
+        }
+        let all = scene.draw_frames(&cameras, detail, false);
+        let seen = scene.draw_frames(&cameras, detail, true);
+        for (frame, (all, seen)) in all.iter().zip(&seen).enumerate() {
+            let pixels = seen.pixels.iter().zip(&all.pixels);
+            let differ = pixels.filter(|(a, b)| a != b).count();
+            eprintln!(
+                "{name}, frame {frame}: {differ} pixels differ, {} of {} triangles first",
+                seen.triangles, all.triangles
+            );
+            // Two which are as deep at a pixel are drawn in any order.
+            assert!(
+                differ * 1000 <= covered(all),
+                "{name}, frame {frame}: {differ} pixels differ"
+            );
+        }
+        // Most is hidden as long as the camera stays.
+        assert!(seen[2].triangles * 2 < all[2].triangles, "{name}");
+        // And then a lot was left out at first which is seen.
+        assert!(seen[8].triangles * 10 < all[8].triangles * 9, "{name}");
+        assert!(covered(&all[8]) > 1000, "{name}");
+    }
+}
+
+/// Where little is hidden nothing is tested, but for a frame now and then.
+#[test]
+fn a_scene_which_hides_little_is_only_tried() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::REFERENCES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
+    let detail = (drawable.detail)(&shape);
+    let (wall, cameras) = behind_a_wall();
+    // Fewer than it takes, though all are hidden.
+    let mut scene = Scene::new(&device, &queue, drawable, &twigs(12_000), shape);
+    scene.wall = Some(wall);
+    let all = scene.draw_frames(&cameras[..1], detail, false)[0].triangles;
+    let drawn = scene.draw_frames(&[cameras[0]; 50], detail, true);
+    let tried: Vec<usize> = (0..drawn.len())
+        .filter(|&frame| drawn[frame].triangles != all)
+        .collect();
+    // The first frame has nothing to test against, and one makes that after it rested.
+    assert_eq!(tried, [1, 19, 37]);
 }

@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 
 use oneiroi_shaders::{
     LOD_CLEARED, LOD_DRAW_BATCH_WORDS, LOD_LOOK_ARGS, LOD_QUAD_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS,
-    LOD_TRIANGLES, LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS,
-    VISIBLE_HEADER, WORKGROUPS_PER_ROW,
+    LOD_TRIANGLES, LOD_VIEWS_WORDS, OcclusionTest, SCATTER_CELLS_ARGS, SCATTER_CLEARED,
+    SCATTER_TILES_ARGS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
 use super::{
@@ -37,6 +37,7 @@ impl DrawStage {
         encoder: &mut wgpu::CommandEncoder,
         pipelines: &CullPipelines,
         works: impl Iterator<Item = &'a EachWork> + Clone,
+        frame: u32,
     ) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Oneiroi Cull"),
@@ -49,12 +50,16 @@ impl DrawStage {
         }
         for work in works {
             pass.set_bind_group(0, &work.bind_group, &[]);
+            if let Some(occlusion) = &work.occlusion {
+                pass.set_bind_group(2, occlusion, &[frame]);
+            }
+            let each = pipelines.each(work.occlusion.is_some());
             match &work.by {
-                CullBy::Rows => pass.set_pipeline(&pipelines.cull),
-                CullBy::Places => pass.set_pipeline(&pipelines.cull_placed),
+                CullBy::Rows => pass.set_pipeline(&each.rows),
+                CullBy::Places => pass.set_pipeline(&each.placed),
                 CullBy::Clusters(clusters) => {
                     pass.set_bind_group(1, clusters.bind_group(), &[]);
-                    pass.set_pipeline(&pipelines.cull_clustered);
+                    pass.set_pipeline(&each.clustered);
                 }
             }
             let (x, y) = wrapped(work.references, 64);
@@ -74,9 +79,11 @@ impl DrawStage {
         encoder: &mut wgpu::CommandEncoder,
         pipelines: &BlockPipelines,
         works: impl Iterator<Item = &'a BlockWork> + Clone,
+        test: OcclusionTest,
+        frame: u32,
     ) {
         for work in works.clone() {
-            work.clear(encoder);
+            work.clear(encoder, test);
         }
         for step in BlockStep::ALL {
             let works = works.clone().filter(|work| work.has(step));
@@ -88,7 +95,7 @@ impl DrawStage {
                 timestamp_writes: self.compute_times(PassKind::Cull, step.label()),
             });
             for work in works {
-                work.record(step, &mut pass, pipelines);
+                work.record(step, &mut pass, pipelines, frame);
             }
         }
     }
@@ -99,11 +106,17 @@ impl DrawStage {
     ///
     /// Recorded into the encoder of the draw: a separate submit leaves the GPU
     /// idle between the two.
+    ///
+    /// Views which leave out what is hidden `test` for that. After the first draw all of it
+    /// is done again for those, in the same buffers, as nothing reads them any more.
     pub(super) fn record_work<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         views: impl Iterator<Item = (usize, &'a View)> + Clone,
+        test: OcclusionTest,
     ) -> bool {
+        let again = test == OcclusionTest::Now;
+        let frame = (self.occlusion.as_ref()).map_or(0, |occlusion| occlusion.offset(test));
         // The arguments of all views, in one write per buffer before the work which
         // reads them.
         if let Some(queue) = &self.queue {
@@ -134,10 +147,10 @@ impl DrawStage {
                 CullWork::Each(_) => None,
             });
             if each.clone().next().is_some() {
-                self.record_each(encoder, pipelines, each);
+                self.record_each(encoder, pipelines, each, frame);
             }
             if blocks.clone().next().is_some() {
-                self.record_blocks(encoder, &pipelines.blocks, blocks);
+                self.record_blocks(encoder, &pipelines.blocks, blocks, test, frame);
             }
         }
 
@@ -249,8 +262,7 @@ impl DrawStage {
             let Some(device) = &self.device else {
                 return recorded;
             };
-            let mut cached = self
-                .kept_prepasses
+            let mut cached = self.kept_prepasses[again as usize]
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut kept = Vec::with_capacity(together.len());
@@ -374,7 +386,7 @@ impl DrawStage {
         }
         let mut copied = false;
         for (index, prepared, _, buffers, _) in prepasses {
-            if prepared.work.count && index < self.counts.views() {
+            if prepared.work.count && !again && index < self.counts.views() {
                 encoder.copy_buffer_to_buffer(
                     &buffers.state,
                     LOD_TRIANGLES * 4,

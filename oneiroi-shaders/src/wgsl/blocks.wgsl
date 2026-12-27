@@ -176,8 +176,11 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
         let more = wanted[step - 1u];
         at = f32(step - 1u) + more / (more - wanted[step]);
     }
-    work.thin_pixels = pixels_of(at);
-    work.thin_least = least_of(at);
+    // Zero before, but for the second culling of a frame. That draws what is beside what the first
+    // one drew, so it thins out no less.
+    let thin_least = work.thin_least;
+    work.thin_pixels = max(work.thin_pixels, pixels_of(at));
+    work.thin_least = min(least_of(at), select(1.0, thin_least, thin_least > 0.0));
     let workgroups = (min(atomicLoad(&work.units), args.units) + 63u) / 64u;
     ask_for(workgroups);
 }
@@ -311,6 +314,7 @@ fn cs_references(
         // In the same dispatch as the packets: a second one would wait for the first, as
         // both write to the same lists.
         let reference = loose_reference((workgroup - packets) * 64u + lane);
+        remember_hidden(reference.unit);
         put_reference(lane, reference.unit, reference.ranked, 3e38);
         return;
     }
@@ -319,11 +323,13 @@ fn cs_references(
     let which = work.list[at + 1u] & ~FAR;
     let far = (work.list[at + 1u] & FAR) != 0u;
     let base = work.list[at + 2u];
+    remember_hidden(unit);
     var most = 3e38;
     if (!far) {
         let cluster = clusters[unit.section * (args.sections.rows / CLUSTER_REFERENCES) + which];
         let seen = cluster_seen(cluster_at(cluster, unit.place));
         if (!seen.any) {
+            count_hidden_references(lane);
             return;
         }
         most = seen.pixels;
@@ -373,6 +379,7 @@ fn put_reference(lane: u32, unit: Unit, reference: Ranked, most: f32) {
     if (row < args.rows && !thinned_out(rank, most)) {
         found = reference_seen(unit.place, row, rank);
     }
+    count_hidden_references(lane);
     let taken = visible_take(lane, found.list, 1u);
     if (found.list != NOT_VISIBLE) {
         visible_put(unit.at_place * args.rows + row, found, taken, args.room);

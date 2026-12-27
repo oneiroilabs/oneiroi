@@ -13,6 +13,7 @@ mod grids;
 pub mod items;
 mod lines;
 mod lod;
+mod occlusion;
 mod pick;
 mod pieces;
 mod scatter;
@@ -44,6 +45,10 @@ pub use lines::{NO_LINE_ROWS, draw_lines};
 pub use lod::{
     LodColors, LodMethod, LodShader, MAX_DETAIL_LEVEL, QUAD_BINDING, draw_lod, draw_lod_with,
     draws_quads, quads,
+};
+pub use occlusion::{
+    DEPTH_MIPS, OCCLUSION_STATE_WORDS, OcclusionArgs, OcclusionFrame, OcclusionSight,
+    OcclusionTest, depth_mips,
 };
 pub use pick::{PICK_WORK_WORDS, PickArgs, pick_pieces, picked_at};
 pub use pieces::{

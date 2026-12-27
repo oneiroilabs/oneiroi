@@ -7,7 +7,7 @@ use oneiroi_wgpu::{DrawStage, HostLight, PassKind};
 
 use crate::{
     light::{Environment, Sky, SunShadow, our_light},
-    mesh::{depth_texture, restrict},
+    mesh::{depth_texture_for, restrict},
     shadows::ShadowPlan,
 };
 
@@ -31,6 +31,8 @@ pub struct Renderer {
     bound: Option<(u64, wgpu::BindGroup)>,
     /// The depth of what is drawn into, of its size.
     depth: Option<wgpu::TextureView>,
+    /// See [`Renderer::use_occlusion_culling`].
+    occlusion_culling: bool,
 }
 
 impl Renderer {
@@ -50,6 +52,7 @@ impl Renderer {
             shadow_plan: ShadowPlan::default(),
             bound: None,
             depth: None,
+            occlusion_culling: true,
         }
     }
 
@@ -58,6 +61,12 @@ impl Renderer {
     /// default [`Sky`].
     pub fn use_environment(&mut self, environment: Environment) {
         self.environment = Some(environment);
+    }
+
+    /// Whether references are left out which are hidden behind something else, on devices
+    /// which can. The picture is the same without, so only who measures turns it off.
+    pub fn use_occlusion_culling(&mut self, on: bool) {
+        self.occlusion_culling = on;
     }
 
     /// Begins a frame which draws into a target of `size` as `view_projection`
@@ -92,8 +101,12 @@ impl Renderer {
             (texture.width(), texture.height()) == size
         });
         if !fits {
-            self.depth = Some(depth_texture(device, size));
+            let usage =
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            self.depth = Some(depth_texture_for(device, size, usage));
         }
+        let depth = self.depth.as_ref().filter(|_| self.occlusion_culling);
+        self.stage.cull_occluded(device, depth);
     }
 
     /// Draws what was prepared for every view into `bounds` (x, y, width,
@@ -113,11 +126,26 @@ impl Renderer {
         // The work of all views at once, of the shadow map too unless it is
         // kept.
         let kept = self.keeps_shadows();
-        self.stage.record_before(encoder, !kept);
+        // The depth buffer says nothing of what is beside `bounds`.
+        let twice = bounds.is_none() && self.stage.culls_occluded();
+        match twice {
+            true => self.stage.record_first(encoder, !kept),
+            false => self.stage.record_before(encoder, !kept),
+        }
         if !kept {
             self.render_shadows(encoder);
         }
-        self.draw(encoder, target, bounds, |stage, pass| stage.draw_in(pass));
+        let clear = wgpu::LoadOp::Clear(0.0);
+        self.draw(encoder, target, bounds, clear, |stage, pass| {
+            stage.draw_in(pass);
+        });
+        if twice {
+            self.stage.record_again(encoder);
+            let load = wgpu::LoadOp::Load;
+            self.draw(encoder, target, bounds, load, |stage, pass| {
+                stage.draw_again_in(pass);
+            });
+        }
     }
 
     /// Draws only what was prepared for view `index`, without its shadows: see
@@ -130,18 +158,20 @@ impl Renderer {
         bounds: Option<(f32, f32, f32, f32)>,
     ) {
         self.stage.record_view(index, encoder);
-        self.draw(encoder, target, bounds, |stage, pass| {
+        let clear = wgpu::LoadOp::Clear(0.0);
+        self.draw(encoder, target, bounds, clear, |stage, pass| {
             stage.draw_view_in(index, pass);
         });
     }
 
     /// A pass into `bounds` of `target` with the light bound, which `views`
-    /// draws into.
+    /// draws into. The depth buffer is as `depth_load` leaves it before.
     fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         bounds: Option<(f32, f32, f32, f32)>,
+        depth_load: wgpu::LoadOp<f32>,
         views: impl FnOnce(&DrawStage, &mut wgpu::RenderPass<'_>),
     ) {
         let (Some((_, light)), Some(depth)) = (&self.bound, &self.depth) else {
@@ -158,7 +188,7 @@ impl Renderer {
                 },
                 depth_slice: None,
             })],
-            depth_stencil_attachment: Some(cleared(depth)),
+            depth_stencil_attachment: Some(depth_attachment(depth, depth_load)),
             timestamp_writes: self.stage.render_times(PassKind::Draw, "Oneiroi Draw Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
@@ -181,7 +211,10 @@ impl Renderer {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Shadow Pass"),
             color_attachments: &[],
-            depth_stencil_attachment: Some(cleared(environment.shadow_map())),
+            depth_stencil_attachment: Some(depth_attachment(
+                environment.shadow_map(),
+                wgpu::LoadOp::Clear(0.0),
+            )),
             timestamp_writes: self
                 .stage
                 .render_times(PassKind::Shadow, "Oneiroi Shadow Pass"),
@@ -192,12 +225,15 @@ impl Renderer {
     }
 }
 
-/// `depth`, as far away as it gets before anything is drawn.
-fn cleared(depth: &wgpu::TextureView) -> wgpu::RenderPassDepthStencilAttachment<'_> {
+/// `depth` as an attachment. 0 is as far away as it gets.
+fn depth_attachment(
+    depth: &wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+) -> wgpu::RenderPassDepthStencilAttachment<'_> {
     wgpu::RenderPassDepthStencilAttachment {
         view: depth,
         depth_ops: Some(wgpu::Operations {
-            load: wgpu::LoadOp::Clear(0.0),
+            load,
             store: wgpu::StoreOp::Store,
         }),
         stencil_ops: None,
