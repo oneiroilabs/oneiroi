@@ -439,6 +439,42 @@ impl DataType for UnjoinedSegment {
     ]);
 }
 
+/// What the GPU keeps of a segment on its own (probe).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
+pub struct SpanSegment {
+    coefficients: [[f32; 4]; 4],
+    start_tangent: [f32; 3],
+    length: f32,
+    end_tangent: [f32; 3],
+    end_normal: [f32; 3],
+}
+
+impl DataType for SpanSegment {
+    const NAME: &'static str = "span_segment";
+    const WGSL: &'static str = "SpanSegment";
+    const SCALAR: Scalar = Scalar::F32;
+    const LAYOUT: Layout = Layout::Struct(&[
+        Field::new("coefficients", FieldType::Mat4),
+        Field::new("start_tangent", FieldType::Vec3),
+        Field::new("length", FieldType::F32),
+        Field::new("end_tangent", FieldType::Vec3),
+        Field::new("end_normal", FieldType::Vec3),
+    ]);
+}
+
+/// A turn and a length (probe).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
+pub struct SegmentJoint([f32; 3]);
+
+impl DataType for SegmentJoint {
+    const NAME: &'static str = "segment_joint";
+    const WGSL: &'static str = "SegmentJoint";
+    const SCALAR: Scalar = Scalar::F32;
+    const LAYOUT: Layout = Layout::Struct(&[Field::new("turn", FieldType::Vec3)]);
+}
+
 impl UnjoinedSegment {
     /// The span which starts at knot `span`.
     pub fn new(points: &[Vec4], knots: &[f32], span: usize) -> Self {

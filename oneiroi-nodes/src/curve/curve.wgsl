@@ -201,7 +201,11 @@ fn curve_u_at_distance(segment: CurveSegment, distance: f32) -> f32 {
     if (segment.length <= 0.0) {
         return 0.0;
     }
-    var u = clamp(distance / segment.length, 0.0, 1.0);
+    // The cubic from 0 to 1 which is as steep at both ends.
+    let part = clamp(distance / segment.length, 0.0, 1.0);
+    let a = min(segment.length / max(curve_speed(segment, 0.0), 1e-30), 3.0);
+    let b = min(segment.length / max(curve_speed(segment, 1.0), 1e-30), 3.0);
+    var u = clamp((((a + b - 2.0) * part + (3.0 - 2.0 * a - b)) * part + a) * part, 0.0, 1.0);
     for (var step = 0u; step < 8u; step++) {
         let speed = curve_speed(segment, u);
         if (speed < 1e-5) {
@@ -209,7 +213,8 @@ fn curve_u_at_distance(segment: CurveSegment, distance: f32) -> f32 {
         }
         let delta = (curve_length_until(segment, u) - distance) / speed;
         u = clamp(u - delta, 0.0, 1.0);
-        if (abs(delta) < 1e-5) {
+        // What is left is about the square of it.
+        if (abs(delta) < 1e-3) {
             break;
         }
     }

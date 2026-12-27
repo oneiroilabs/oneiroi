@@ -15,7 +15,7 @@ use oneiroi_core::{
 };
 
 use super::nurbs::{
-    CurveSegment, Pose, UnjoinedSegment, clamped_uniform_knots, extract_segments, spans,
+    CurveSegment, Pose, SpanSegment, SegmentJoint, clamped_uniform_knots, extract_segments, spans,
 };
 
 impl DataType for Pose {
@@ -253,9 +253,23 @@ const NURBS_STAGES: &[GpuStage] = &[
     },
     GpuStage {
         name: "unjoined",
-        ty: UnjoinedSegment::INFO,
+        ty: SpanSegment::INFO,
         entry: "unjoined_segment",
         len: |inputs| segment_counts(inputs).sum(),
+        words: None,
+    },
+    GpuStage {
+        name: "joints",
+        ty: SegmentJoint::INFO,
+        entry: "nurbs_joint",
+        len: |inputs| segment_counts(inputs).sum(),
+        words: None,
+    },
+    GpuStage {
+        name: "blocks",
+        ty: SegmentJoint::INFO,
+        entry: "nurbs_block",
+        len: |inputs| segment_counts(inputs).sum::<usize>().div_ceil(16),
         words: None,
     },
 ];
