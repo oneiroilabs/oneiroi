@@ -22,13 +22,15 @@ fn cs_outer(
     let place = outer_place(outer);
     let around = clusters[args.clusters + args.sections.count + cluster];
     let seen = cluster_seen(cluster_at(around, place));
+    let units = min(args.inner_units - cluster * 64u, 64u);
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
+        count_hidden_units(lane, units, seen.pixels);
         return;
     }
     let at = atomicAdd(&work.outer_seen, 1u);
     if (at < args.outer_room) {
         work.list[args.outer_list + at] = index;
-        atomicAdd(&work.outer_units, min(args.inner_units - cluster * 64u, 64u));
+        atomicAdd(&work.outer_units, units);
         ask_for(at + 1u);
     }
 }
@@ -71,6 +73,7 @@ fn cs_open(
     let section = within - inner * args.sections.count;
     let seen = cluster_seen(cluster_at(clusters[args.clusters + section], place_at(outer, inner)));
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
+        count_hidden_units(lane, 1u, seen.pixels);
         return;
     }
     let unit = outer * args.inner_units + within;

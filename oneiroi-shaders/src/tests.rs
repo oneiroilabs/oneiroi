@@ -241,7 +241,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         }
     );
     assert_same_layout!(
-        &cull(Culled::Placed).unwrap(),
+        &cull(Culled::Placed, false).unwrap(),
         CullArgs {
             view_projection,
             grid_scales,
@@ -262,7 +262,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         }
     );
     assert_same_layout!(
-        &cull_blocks(true).unwrap(),
+        &cull_blocks(true, false).unwrap(),
         BlockArgs {
             view_projection,
             sight,
@@ -294,7 +294,17 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             _rest
         }
     );
-    assert_same_layout!(&cull(Culled::Rows).unwrap(), Sight { sides, lengths; _padding });
+    let occlusion = cull(Culled::Rows, true).unwrap();
+    assert_same_layout!(&occlusion, OcclusionFrame { mips, size, test, last, now; _padding });
+    assert_same_layout!(
+        &occlusion,
+        OcclusionSight {
+            view_projection,
+            lengths
+        }
+    );
+    assert_same_layout!(&occlusion, OcclusionArgs { last, now, triangles, quad_pixels; _padding });
+    assert_same_layout!(&cull(Culled::Rows, false).unwrap(), Sight { sides, lengths; _padding });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
         view_projection, grid_scales, most_looked_at, finest_list, viewport, sight, fade, min_pixels, offset, elements, capacity, groups, slots,
         vertices, reach, cells_capacity, tiles_capacity; _padding
@@ -405,12 +415,17 @@ fn shadows_are_as_fine_as_what_the_camera_sees() {
 /// Each way to cull references has a shader which compiles.
 #[test]
 fn all_references_can_be_culled() {
-    for culled in [Culled::Rows, Culled::Clustered, Culled::Placed] {
-        cull(culled).unwrap_or_else(|error| panic!("{culled:?}: {error}"));
+    for occlusion in [false, true] {
+        for culled in [Culled::Rows, Culled::Clustered, Culled::Placed] {
+            cull(culled, occlusion).unwrap_or_else(|error| panic!("{culled:?}: {error}"));
+        }
+        for outer in [false, true] {
+            cull_blocks(outer, occlusion).unwrap_or_else(|error| panic!("{outer}: {error}"));
+        }
     }
     clusters().unwrap();
+    depth_mips().unwrap();
     for outer in [false, true] {
-        cull_blocks(outer).unwrap_or_else(|error| panic!("{outer}: {error}"));
         block_clusters(outer).unwrap_or_else(|error| panic!("{outer}: {error}"));
         let pieces = cull_blocks_in_pieces(outer);
         pieces.unwrap_or_else(|error| panic!("{outer}: {error}"));

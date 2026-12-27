@@ -618,20 +618,25 @@ fn run_of(times: impl IntoIterator<Item = Times>, captures: &[Capture]) -> Run {
 }
 
 #[test]
-fn times_take_the_median_frame_and_the_whole_of_a_pass_run_twice() {
+fn times_take_the_median_frame_and_add_up_a_pass_run_twice() {
     let mut times = times(&[(10.0, 1.0, 5.0), (90.0, 9.0, 5.0), (20.0, 3.0, 5.0)]);
     assert_eq!(times.length("Prepass"), Some(20.0));
     assert_eq!(times.idle_before("Draw Pass"), Some(3.0));
     // Nothing is before the first pass, and nothing known of others.
     assert_eq!(times.idle_before("Prepass"), None);
     assert_eq!(times.length("Shadow"), None);
-    // As the capture's label, from its first start to its last end.
+    // Right after each other it is one with what is between them, but not if others ran there.
     times.push([
-        ("Shadow", 0.0, 5.0),
+        ("Shadow", 0.0, 2.0),
+        ("Shadow", 3.0, 5.0),
         ("Prepass", 5.0, 6.0),
         ("Shadow", 10.0, 12.0),
     ]);
-    assert_eq!(times.length("Shadow"), Some(12.0));
+    assert_eq!(times.length("Shadow"), Some(7.0));
+    // One of four frames has it.
+    assert!(times.is_usual("Prepass") && !times.is_usual("Shadow"));
+    let kept = crate::history::Kept::of(&run_of([times], &[])).unwrap();
+    assert!(kept.passes.contains_key("Prepass") && !kept.passes.contains_key("Shadow"));
     // Only after all before it are done is the device idle.
     let mut overlapping = Times::default();
     overlapping.push([("A", 0.0, 9.0), ("B", 1.0, 2.0), ("C", 10.0, 11.0)]);

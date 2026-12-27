@@ -28,7 +28,7 @@ const LOOK_CELLS: f32 = 25.0;
 /// References up to so many pixels across are drawn as a single quad each, if there is one
 /// for their shape. From 12 to 24 pixels on hardly any reference is left which costs much,
 /// and quads begin to show: see the design of drawing in the book.
-const QUAD_PIXELS: f32 = 12.0;
+pub const QUAD_PIXELS: f32 = 12.0;
 
 /// A grid of steps, and how large a reference it is fine enough for.
 #[derive(Debug, Clone, Copy, PartialEq)]

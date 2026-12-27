@@ -139,6 +139,8 @@ and in what artists read.
 | Grid | The steps along and across, the same for all patches of a small reference |
 | Quad | A flat rectangle which is drawn for a reference of a few pixels |
 | Culling | Leaving out what can not be seen |
+| Occlusion culling | Leaving out what is hidden behind something else |
+| Depth mips | Mips of the depth buffer, in which each texel has the farthest depth of those it stands for |
 | Thinning out | Drawing fewer references where they are small, each larger, so that they cover as much |
 | Room | Space on the GPU for a fixed number of things |
 | Frame budget | The time a host allows for a frame |

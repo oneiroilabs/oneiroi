@@ -5,11 +5,14 @@ use oneiroi_shaders::{
     CULL_WORDS, CullArgs, Culled, Grids, LOD_GRIDS, NO_GRIDS, QUAD_BINDING, Sight, VISIBLE_HEADER,
 };
 
+use std::sync::Arc;
+
 use super::{
     DrawStage,
     blocks::BlockPipelines,
     bound::whole,
     grids::most_looked_at,
+    occlusion::{OcclusionPipelines, occlusion_layout},
     pipelines::Job,
     prepare::Preparing,
     references::{Referenced, ReferencesAre},
@@ -39,12 +42,10 @@ pub(super) fn thin_pixels(preparing: &Preparing<'_>, referenced: &Referenced<'_>
 #[derive(Clone)]
 pub(super) struct CullPipelines {
     pub(super) layout: wgpu::BindGroupLayout,
-    pub(super) cull: wgpu::ComputePipeline,
-    /// For [placed](oneiroi_core::node::Drawable::placed) references.
-    pub(super) cull_placed: wgpu::ComputePipeline,
+    each: EachPipelines,
+    /// Those which leave out what is hidden.
+    pub(super) occlusion: Arc<OcclusionPipelines>,
     pub(super) finish: wgpu::ComputePipeline,
-    /// For references whose clusters are known.
-    pub(super) cull_clustered: wgpu::ComputePipeline,
     /// For references which are places of a block.
     pub(super) blocks: BlockPipelines,
     /// What `cull_clustered` reads besides: the clusters.
@@ -55,6 +56,84 @@ pub(super) struct CullPipelines {
     /// Works out the quads of the smallest references, see [`quads`](fn@oneiroi_shaders::quads).
     pub(super) quads: wgpu::ComputePipeline,
     pub(super) quads_layout: wgpu::BindGroupLayout,
+}
+
+/// What culls references one by one, for each way they are kept.
+#[derive(Clone)]
+pub(super) struct EachPipelines {
+    pub(super) rows: wgpu::ComputePipeline,
+    /// For references whose clusters are known.
+    pub(super) clustered: wgpu::ComputePipeline,
+    /// For [placed](oneiroi_core::node::Drawable::placed) references.
+    pub(super) placed: wgpu::ComputePipeline,
+}
+
+impl EachPipelines {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        cache: Option<&PipelineCache>,
+        layout: &wgpu::BindGroupLayout,
+        clusters_layout: &wgpu::BindGroupLayout,
+        occlusion: bool,
+    ) -> Self {
+        let tests = occlusion.then(|| occlusion_layout(device));
+        let pipeline = |culled| {
+            let wgsl = oneiroi_shaders::cull(culled, occlusion);
+            let clusters = (culled == Culled::Clustered).then_some(clusters_layout);
+            let layouts = [Some(layout), clusters, tests.as_ref()];
+            let used = layouts
+                .iter()
+                .rposition(Option::is_some)
+                .map_or(0, |last| last + 1);
+            compute_pipeline(
+                device,
+                cache,
+                &module(device, wgsl),
+                &layouts[..used],
+                "cs_cull",
+            )
+        };
+        Self {
+            rows: pipeline(Culled::Rows),
+            clustered: pipeline(Culled::Clustered),
+            placed: pipeline(Culled::Placed),
+        }
+    }
+}
+
+/// A shader of the culling, and what it was written as.
+fn module(
+    device: &wgpu::Device,
+    wgsl: Result<String, ShaderError>,
+) -> (String, wgpu::ShaderModule) {
+    let wgsl = wgsl.expect("the cull shader is valid, a test checks it");
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Oneiroi Cull"),
+        source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
+    });
+    (wgsl, module)
+}
+
+fn compute_pipeline(
+    device: &wgpu::Device,
+    cache: Option<&PipelineCache>,
+    (wgsl, module): &(String, wgpu::ShaderModule),
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(entry),
+        bind_group_layouts: layouts,
+        immediate_size: 0,
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: cache.map(|cache| cache.get((&**wgsl, entry))),
+    })
 }
 
 /// What a view needs to cull references: where the visible ones go, the
@@ -105,19 +184,9 @@ impl Lists {
 
 impl CullPipelines {
     pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
-        let module = |wgsl: Result<String, ShaderError>| {
-            let wgsl = wgsl.expect("the cull shader is valid, a test checks it");
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Oneiroi Cull"),
-                source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
-            });
-            (wgsl, module)
-        };
-        let plain = module(oneiroi_shaders::cull(Culled::Rows));
-        let clustered = module(oneiroi_shaders::cull(Culled::Clustered));
-        let placed = module(oneiroi_shaders::cull(Culled::Placed));
-        let find = module(oneiroi_shaders::clusters());
-        let quads = module(oneiroi_shaders::quads());
+        let plain = module(device, oneiroi_shaders::cull(Culled::Rows, false));
+        let find = module(device, oneiroi_shaders::clusters());
+        let quads = module(device, oneiroi_shaders::quads());
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -164,39 +233,29 @@ impl CullPipelines {
                 buffer(QUAD_BINDING, wgpu::BufferBindingType::Uniform),
             ],
         });
-        let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule),
-                        layouts: &[Option<&wgpu::BindGroupLayout>],
-                        entry| {
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(entry),
-                bind_group_layouts: layouts,
-                immediate_size: 0,
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: cache.map(|cache| cache.get((&**wgsl, entry))),
-            })
-        };
+        let occlusion = Arc::<OcclusionPipelines>::default();
+        let pipeline =
+            |module, layout, entry| compute_pipeline(device, cache, module, &[Some(layout)], entry);
         Self {
-            cull: pipeline(&plain, &[Some(&layout)], "cs_cull"),
-            cull_placed: pipeline(&placed, &[Some(&layout)], "cs_cull"),
-            cull_clustered: pipeline(
-                &clustered,
-                &[Some(&layout), Some(&clusters_layout)],
-                "cs_cull",
-            ),
-            blocks: BlockPipelines::new(device, cache),
-            finish: pipeline(&plain, &[Some(&layout)], "cs_finish"),
-            find_clusters: pipeline(&find, &[Some(&find_layout)], "cs_clusters"),
-            quads: pipeline(&quads, &[Some(&quads_layout)], "cs_quads"),
+            each: EachPipelines::new(device, cache, &layout, &clusters_layout, false),
+            blocks: BlockPipelines::new(device, cache, occlusion.clone()),
+            occlusion,
+            finish: pipeline(&plain, &layout, "cs_finish"),
+            find_clusters: pipeline(&find, &find_layout, "cs_clusters"),
+            quads: pipeline(&quads, &quads_layout, "cs_quads"),
             quads_layout,
             clusters_layout,
             find_layout,
             layout,
+        }
+    }
+
+    /// Those which cull references one by one, with `occlusion` the ones which leave out what
+    /// is hidden, once a view was prepared for that.
+    pub(super) fn each(&self, occlusion: bool) -> &EachPipelines {
+        match occlusion {
+            true => self.occlusion.each.get().expect("made with the work"),
+            false => &self.each,
         }
     }
 }
@@ -288,8 +347,11 @@ impl DrawStage {
         grids: Option<&Grids>,
         draw: &Draw,
     ) -> CullWork {
+        let occlusion = self.occlusion_bound(preparing, referenced, grids, draw);
         if referenced.are == ReferencesAre::Blocks {
-            return CullWork::Blocks(self.block_work(preparing, referenced, grids, draw));
+            return CullWork::Blocks(
+                self.block_work(preparing, referenced, grids, draw, occlusion),
+            );
         }
         let index = preparing.index;
         let clusters = self.clusters(preparing, referenced);
@@ -353,6 +415,7 @@ impl DrawStage {
         };
         CullWork::Each(EachWork {
             bind_group,
+            occlusion,
             by,
             references: referenced.count,
             finishes: draw.is_fixed(),

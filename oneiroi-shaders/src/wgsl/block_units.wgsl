@@ -15,6 +15,7 @@ fn cs_units(
     let seen = cluster_seen(cluster_at(clusters[args.clusters + section], place.transform));
     // The last references which stay are drawn at most so many times as large.
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
+        count_hidden_units(lane, 1u, seen.pixels);
         return;
     }
     list_unit(atomicAdd(&work.units, 1u), unit, seen.pixels);

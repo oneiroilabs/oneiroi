@@ -23,6 +23,7 @@ use super::{
     DrawStage,
     cull::CullPipelines,
     lod::{LodPipelines, Prepass, lod_entries, prepass_views},
+    occlusion::OcclusionJob,
     prepare::Preparing,
     references::reference_entries,
     scatter::ScatterPipelines,
@@ -395,16 +396,19 @@ pub(super) struct Target {
 }
 
 /// What [`DrawStage::compile_in_background`] compiles: a shader of a type,
-/// or the culling.
+/// or the culling. What leaves out what is hidden is compiled once something needs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Job {
     Draw(DrawKey),
     Cull,
+    Occlusion(OcclusionJob),
 }
 
 pub(super) enum Built {
     Draw(Result<Pipeline, ShaderError>),
     Cull(CullPipelines),
+    /// It is with the culling already.
+    Occlusion,
 }
 
 /// Which pipeline of a type [`build`] makes.
@@ -925,7 +929,7 @@ impl DrawStage {
             .chain(surfaces.map(|key| draw(key, lod(key.0))))
             .filter(|job| match job {
                 Job::Draw(key) => !self.pipelines.contains_key(key),
-                Job::Cull => true,
+                Job::Cull | Job::Occlusion(_) => true,
             })
             .collect();
         self.queue_draws(device, jobs);
@@ -933,7 +937,7 @@ impl DrawStage {
 
     /// Compiles `jobs` on the thread of the shaders of types, started anew if it
     /// has finished.
-    fn queue_draws(&mut self, device: &wgpu::Device, jobs: Vec<Job>) {
+    pub(super) fn queue_draws(&mut self, device: &wgpu::Device, jobs: Vec<Job>) {
         let mut rest = Vec::new();
         for job in jobs {
             match &mut self.background {
@@ -949,7 +953,7 @@ impl DrawStage {
         self.receive_draws();
         let (device, target, cache) = (device.clone(), self.target, self.cache.clone());
         let (shared, drawables) = (self.shared.clone(), self.drawables.clone());
-        let saved = self.cache.clone();
+        let (saved, cull) = (self.cache.clone(), self.cull.clone());
         self.background = Some(Background::spawn(
             "oneiroi shaders",
             rest,
@@ -968,6 +972,11 @@ impl DrawStage {
                         Built::Draw(source.draw(&device, &drawable, kind))
                     }
                     Job::Cull => Built::Cull(source.cull(&device)),
+                    Job::Occlusion(job) => {
+                        let cull = cull.as_ref().expect("only asked for with the culling");
+                        cull.compile(&device, source.cache, job);
+                        Built::Occlusion
+                    }
                 }
             },
             self.woken(),
@@ -1045,8 +1054,9 @@ impl DrawStage {
                 self.pipelines.insert(key, None);
             }
             (_, Built::Cull(cull)) => self.cull = Some(cull),
-            (Job::Cull, Built::Draw(_)) => {
-                unreachable!("the job of the culling builds the culling")
+            (_, Built::Occlusion) => {}
+            (Job::Cull | Job::Occlusion(_), Built::Draw(_)) => {
+                unreachable!("only the job of a draw builds one")
             }
         }
     }

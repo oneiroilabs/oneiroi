@@ -23,7 +23,8 @@ pub struct Kept {
     pub commit: String,
     /// From the start of the first pass to the end of the last, in µs.
     pub frame: f64,
-    /// How long each pass took, in µs.
+    /// How long each pass took, in µs. Without those which most frames do not have: they
+    /// would look like a part of `frame`.
     pub passes: BTreeMap<String, f64>,
 }
 
@@ -36,7 +37,10 @@ impl Kept {
         Some(Self {
             commit: run.commit.clone(),
             frame: round(run.whole()?),
-            passes: run.labels().iter().filter_map(length).collect(),
+            passes: (run.labels().iter())
+                .filter(|label| run.times.iter().any(|times| times.is_usual(label)))
+                .filter_map(length)
+                .collect(),
         })
     }
 }

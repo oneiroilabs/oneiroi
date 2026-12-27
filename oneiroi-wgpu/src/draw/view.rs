@@ -2,6 +2,8 @@
 
 use std::sync::{Arc, atomic::AtomicBool};
 
+use oneiroi_shaders::OcclusionSight;
+
 use super::{
     blocks::{Blocks, Dispatch},
     bound::Bound,
@@ -9,6 +11,7 @@ use super::{
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
+    occlusion::OcclusionKey,
     pipelines::{DrawKey, GridBuffers},
     references::ReferenceBindings,
     scatter::Scattering,
@@ -70,9 +73,21 @@ pub(super) enum CullWork {
     Blocks(BlockWork),
 }
 
+impl CullWork {
+    /// What it leaves out what is hidden with, `None` if it does not.
+    pub(super) fn occlusion(&self) -> Option<&wgpu::BindGroup> {
+        match self {
+            Self::Each(each) => each.occlusion.as_ref(),
+            Self::Blocks(blocks) => blocks.occlusion.as_ref(),
+        }
+    }
+}
+
 /// The culling of references one by one.
 pub(super) struct EachWork {
     pub(super) bind_group: wgpu::BindGroup,
+    /// See [`CullWork::occlusion`].
+    pub(super) occlusion: Option<wgpu::BindGroup>,
     pub(super) by: CullBy,
     /// How many references it goes over.
     pub(super) references: u32,
@@ -91,6 +106,8 @@ pub(super) enum CullBy {
 /// [`cull_blocks`](oneiroi_shaders::cull_blocks).
 pub(super) struct BlockWork {
     pub(super) bind_group: wgpu::BindGroup,
+    /// See [`CullWork::occlusion`].
+    pub(super) occlusion: Option<wgpu::BindGroup>,
     /// What finds the clusters, if nothing did when the view was prepared, and whether
     /// that was recorded.
     pub(super) find: Option<(wgpu::BindGroup, Arc<AtomicBool>)>,
@@ -157,6 +174,12 @@ pub(super) struct View {
     /// Whether it was prepared while shaders were still compiled.
     pub(super) lacks_shader: bool,
     pub(super) cull_bound: Bound<CullKey>,
+    pub(super) occlusion_bound: Bound<OcclusionKey>,
+    /// Where it is counted how many triangles are hidden, once that was asked.
+    pub(super) hidden: Option<wgpu::Buffer>,
+    /// Where it was seen from in the last even frame which made depth mips, and in the last
+    /// odd one.
+    pub(super) sights: [Option<OcclusionSight>; 2],
     /// What it is drawn with without a material.
     pub(super) bound: Bound<BindKey>,
     pub(super) culling: Option<Culling>,
@@ -221,6 +244,8 @@ pub(super) struct BlockKey {
     pub(super) clusters: wgpu::Buffer,
     /// The rows the view makes, if the places are in places themselves.
     pub(super) opened: Option<wgpu::Buffer>,
+    /// Whether it is for the shaders which leave out what is hidden.
+    pub(super) occlusion: bool,
 }
 
 /// What the bind group of the generator of references on points is made of.
@@ -237,11 +262,21 @@ pub(super) struct ScatterKey {
 }
 
 impl View {
+    /// Whether it is drawn a second time for what was hidden in the last frame.
+    pub(super) fn culls_occluded(&self) -> bool {
+        let work = self.prepared.as_ref().map(|prepared| &prepared.work);
+        work.and_then(|work| work.cull.as_ref()?.occlusion())
+            .is_some()
+    }
+
     pub(super) fn new() -> Self {
         Self {
             prepared: None,
             lacks_shader: false,
             cull_bound: Bound::default(),
+            occlusion_bound: Bound::default(),
+            hidden: None,
+            sights: [None; 2],
             bound: Bound::default(),
             culling: None,
             clusters: None,
