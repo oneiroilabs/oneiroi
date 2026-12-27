@@ -846,6 +846,14 @@ with `select` now.
 
 - **Occlusion culling in Bevy and Godot.** For Bevy the draw stage has all of it, but the pass of
   Bevy we draw into would have to be there twice. Godot culls with shaders of its own.
+- **Rows of a cluster closer together in space.** Rows stay in the order nodes make them. That is
+  good for trees, but 64 bricks are two courses across a whole wall: 4.1 m around the middle
+  of a cluster on average, and 1.2 m if the rows of each section followed a Hilbert curve. Counted on the
+  CPU with the camera inside the city, a third fewer rows would be read. That is about 3% of the frame at
+  best, before the time to sort, and other scenes gain next to nothing. So it is worth it once
+  culling is what limits a scene. A workgroup can sort a section when its clusters are found. It should only
+  keep the order and leave the rows where they are, as random numbers, picking and which references
+  stay follow from the row.
 - **Quads for values in many places,** as those of few references in Bevy and all in Godot: a
   table with what is known of each shape instead of a uniform.
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
