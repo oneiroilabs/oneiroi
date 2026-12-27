@@ -31,7 +31,7 @@ pub const NEWTON_STEPS: u32 = 8;
 
 /// How many double reflection steps carry the pose across one segment.
 /// With the start they make 32 samples of each segment, on the GPU as well.
-pub const RMF_STEPS: u32 = 31;
+pub const RMF_STEPS: u32 = 15;
 
 /// A cubic segment of a curve, with what evaluating it needs kept next to its
 /// coefficients: the normal of the rotation minimizing pose at both ends, its
@@ -332,15 +332,28 @@ impl CurveSegment {
     pub fn pose_and_velocity(&self, u: f32) -> (Pose, Vec3) {
         let (position, velocity, tangent) = self.evaluate_wide(u);
 
-        let (start_tangent, end_tangent) = self.end_tangents_wide();
-        let start = rotate_arc(start_tangent, tangent, self.rmf_start_normal.into());
-        let end = rotate_arc(end_tangent, tangent, self.rmf_end_normal.into());
+        // The derivative of the projected point at each end, up to a positive factor.
+        let [a, b, c, d] = self.coefficients.map(Vec4::from_array);
+        let at = |point: Vec4, derivative: Vec4, u: f32| {
+            let heading =
+                Vec3A::from_vec4(derivative) * point.w - Vec3A::from_vec4(point) * derivative.w;
+            match heading.length_squared() > 1e-30 {
+                true => heading,
+                false => self.evaluate_wide(u).2,
+            }
+        };
+        let start = carried(at(d, c, 0.0), tangent, self.rmf_start_normal.into());
+        let end = carried(
+            at(a + b + c + d, a * 3.0 + b * 2.0 + c, 1.0),
+            tangent,
+            self.rmf_end_normal.into(),
+        );
         let blended = start.lerp(end, u);
 
         let normal = (blended - tangent * blended.dot(tangent))
             .try_normalize()
             .unwrap_or_else(|| start_normal(tangent.into()).into());
-        let binormal = tangent.cross(normal).normalize_or_zero();
+        let binormal = tangent.cross(normal);
 
         let pose = Pose {
             position: position.into(),
@@ -352,11 +365,25 @@ impl CurveSegment {
     }
 }
 
+/// Where the shortest rotation from the direction `from`, of any length, to the unit
+/// `tangent` takes `normal`, up to a multiple of `tangent`. As `normal` is orthogonal to
+/// `from`, all but one fraction of the rotation falls away.
+#[inline(always)]
+fn carried(from: Vec3A, tangent: Vec3A, normal: Vec3A) -> Vec3A {
+    let long = from.length();
+    let whole = long + from.dot(tangent);
+    // Half a turn: the normal is orthogonal to both, and stays.
+    if whole <= 1e-6 * long {
+        return normal;
+    }
+    normal - from * (tangent.dot(normal) / whole)
+}
+
 /// `v` turned by the shortest rotation which takes `from` to `to`, both of
 /// length 1, or `v` itself where one of them is 0. Without the quaternion of [`Quat::from_rotation_arc`], unless
 /// they head in nearly opposite directions, where dividing by `1 + cos` is
 /// not precise.
-#[inline(always)]
+#[cfg(test)]
 fn rotate_arc(from: Vec3A, to: Vec3A, v: Vec3A) -> Vec3A {
     let cos = from.dot(to);
     if cos < -0.9 {

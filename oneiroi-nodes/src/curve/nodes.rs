@@ -15,7 +15,7 @@ use oneiroi_core::{
 };
 
 use super::nurbs::{
-    CurveSegment, Pose, SpanSegment, SegmentJoint, clamped_uniform_knots, extract_segments, spans,
+    CurveSegment, Pose, SegmentJoint, SpanSegment, clamped_uniform_knots, extract_segments, spans,
 };
 
 impl DataType for Pose {
