@@ -6,6 +6,8 @@ one place which picks, `cost.rs`.
 
 ## How it picks
 
+The algorithm: [CPU or GPU](../algorithms/running.md#cpu-or-gpu).
+
 - **A node says how much work it does.** `GpuKernel::work` gives the time of one
   CPU thread, and how many steps follow from each other. Most nodes name one of
   four classes, from 5 ns an element (writing the row of a reference) to 350 ns

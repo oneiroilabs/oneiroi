@@ -35,6 +35,11 @@ keep a row for each ring in workgroup memory for the same reason.
 
 ## Segments of curves
 
+How they are made and what is found of them: [NURBS into Bézier segments](../algorithms/curves.md#nurbs-into-bézier-segments),
+[Rotation minimizing pose](../algorithms/curves.md#rotation-minimizing-pose), [Length of a curve](../algorithms/curves.md#length-of-a-curve). For
+what is made of curves: [Loft](../algorithms/curves.md#loft), [Sweep](../algorithms/curves.md#sweep) and
+[Revolve](../algorithms/curves.md#exact-arcs-and-revolve).
+
 - A segment stores its coefficients, its length and the normals at both ends.
 - **Tangents at its ends are not stored.** They follow from the coefficients
   with a few additions. Evaluating the curve three times for them was the cost:
