@@ -182,15 +182,32 @@ impl CurveSegment {
         // The derivative vanishes where control points meet, as at clamped ends. The
         // tangent is the way the curve sets off then, or the way it came at the end: the
         // first derivative which is not 0.
-        let tangent = velocity.try_normalize().unwrap_or_else(|| {
+        let still = self.standstill();
+        let tangent = if (velocity * pos_hom.w).length_squared() > still {
+            velocity.normalize_or_zero()
+        } else {
             let projected = |hom: Vec4| Vec3A::from_vec4(hom) - hom.w * pos;
             let bend = projected(a * (3.0 * u) + b);
-            (if u < 1.0 { bend } else { -bend })
-                .try_normalize()
-                .unwrap_or_else(|| projected(a).normalize_or_zero())
-        });
+            let way = match bend.length_squared() > still {
+                true if u < 1.0 => bend,
+                true => -bend,
+                false => projected(a),
+            };
+            way.normalize_or_zero()
+        };
 
         (pos, velocity, tangent)
+    }
+
+    /// Below which square of a derivative, times the weight there, the curve stands
+    /// still. The derivative is a sum which cancels out then, and what is left of it is
+    /// rounding, so it is measured by what is summed up.
+    #[inline(always)]
+    fn standstill(&self) -> f32 {
+        let [a, b, c, _] = self
+            .coefficients
+            .map(|column| Vec3A::from_vec4(Vec4::from_array(column)));
+        1e-12 * ((a * 3.0).length_squared() + (b * 2.0).length_squared() + c.length_squared())
     }
 
     /// The four homogeneous control points of the segment as a cubic
@@ -221,10 +238,11 @@ impl CurveSegment {
     fn end_directions(&self) -> (Vec3A, Vec3A) {
         let [a, b, c, d] = self.coefficients.map(Vec4::from_array);
         // The derivative of the projected point, up to a positive factor.
+        let still = self.standstill();
         let at = |point: Vec4, derivative: Vec4, u: f32| {
             let direction =
                 Vec3A::from_vec4(derivative) * point.w - Vec3A::from_vec4(point) * derivative.w;
-            match direction.length_squared() > 1e-30 {
+            match direction.length_squared() > still * point.w * point.w {
                 true => direction,
                 false => self.evaluate_wide(u).2,
             }
@@ -255,9 +273,9 @@ impl CurveSegment {
         (integral * 0.5 * u, speeds[LANES - 1])
     }
 
-    /// Position and velocity at eight `u` at once.
+    /// Position, velocity and weight at eight `u` at once.
     #[inline(always)]
-    fn evaluate_lanes(&self, u: Lanes) -> (Lanes3, Lanes3) {
+    fn evaluate_lanes(&self, u: Lanes) -> (Lanes3, Lanes3, Lanes) {
         let [a, b, c, d] = self.coefficients;
         // One component of the homogeneous point and of its derivative.
         let point = |i: usize| {
@@ -267,29 +285,31 @@ impl CurveSegment {
         let derivative = |i: usize| {
             (Lanes::splat(3.0 * a[i]) * u + Lanes::splat(2.0 * b[i])) * u + Lanes::splat(c[i])
         };
-        let per_weight = Lanes::splat(1.0) / point(3);
+        let weight = point(3);
+        let per_weight = Lanes::splat(1.0) / weight;
         let position = Lanes3([0, 1, 2].map(point)).scaled(per_weight);
         let velocity = Lanes3([0, 1, 2].map(derivative))
             .minus(position.scaled(derivative(3)))
             .scaled(per_weight);
-        (position, velocity)
+        (position, velocity, weight)
     }
 
     /// Position and unit tangent at eight `u` at once.
     #[inline(always)]
     fn positions_and_tangents(&self, u: [f32; LANES]) -> (Lanes3, Lanes3) {
-        let (positions, velocities) = self.evaluate_lanes(Lanes::from_array(u));
-        let per_speed = Lanes::splat(1.0) / velocities.length();
-        let tangents = velocities.scaled(per_speed);
-        let stands_still = |per_speed: &f32| !(per_speed.is_finite() && *per_speed > 0.0);
-        let per_speed = per_speed.to_array();
-        if !per_speed.iter().any(stands_still) {
+        let (positions, velocities, weights) = self.evaluate_lanes(Lanes::from_array(u));
+        let derivatives = velocities.scaled(weights);
+        let moves = derivatives.dot(derivatives).to_array();
+        let still = self.standstill();
+        let tangents = velocities.scaled(Lanes::splat(1.0) / velocities.length());
+        let stands_still = |moves: &f32| !(*moves > still);
+        if !moves.iter().any(stands_still) {
             return (positions, tangents);
         }
-        // There the tangent is the one close by, see `evaluate`.
+        // There the tangent is another derivative, see `evaluate`.
         let mut arrays = tangents.to_arrays();
         for lane in 0..LANES {
-            if stands_still(&per_speed[lane]) {
+            if stands_still(&moves[lane]) {
                 let tangent = self.evaluate(u[lane]).2.to_array();
                 for axis in 0..3 {
                     arrays[axis][lane] = tangent[axis];
@@ -891,9 +911,9 @@ mod tests {
     #[test]
     fn a_curve_which_stands_still_heads_to_its_next_point() {
         let points = [
-            Vec3::new(3.0, -1.0, 2.0),
-            Vec3::new(1.0, 5.0, -2.0),
-            Vec3::new(-7.0, 2.0, 1.0),
+            Vec3::new(0.3, -1.0, 2.0),
+            Vec3::new(1.0, 0.57, -0.23),
+            Vec3::new(-0.7, 2.0, 1.1),
         ];
         // Which of the points the four control points are at.
         for (at, from, to) in [
@@ -902,8 +922,12 @@ mod tests {
             ([0, 0, 0, 1], (0, 1), (0, 1)),
             ([0, 1, 1, 1], (0, 1), (0, 1)),
         ] {
-            // Whole numbers, so that nothing is left of the derivative by rounding.
-            let control = at.map(|at| points[at].extend(1.0)).to_vec();
+            let mut weight = 0.7;
+            let control = at.map(|at| {
+                weight *= 1.3;
+                (points[at] * weight).extend(weight)
+            });
+            let control = control.to_vec();
             let curve = CubicNurbs::new(control, clamped_uniform_knots(4));
             let segment = &curve.segments()[0];
             let heads = |(from, to): (usize, usize)| (points[to] - points[from]).normalize();

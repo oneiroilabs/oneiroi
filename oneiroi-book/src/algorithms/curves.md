@@ -64,6 +64,9 @@ out anyway. `e` can have any length, so it needs no division.
 
 **Where a curve stands still,** as at an end where control points repeat, its tangent is its
 first derivative which is not 0. At the end of a segment the second one counts backwards.
+A derivative is a sum of three terms, and rounding leaves something of it where they cancel
+out. So it counts as 0 if it is less than a millionth of its terms. Compared with a tiny
+number instead, a curve which ended on a repeated point headed anywhere there.
 
 **Cost:** 32 points for each segment, in parallel, and a multiplication for each while
 joining. On the GPU each segment walks over all before it instead, so joining grows with the

@@ -37,19 +37,31 @@ fn curve_tangent(segment: CurveSegment, u: f32) -> vec3<f32> {
     return curve_tangent_of(segment, u, curve_point(segment, u));
 }
 
+// Below which square of a derivative, times the weight there, the curve stands still. The
+// derivative is a sum which cancels out then, and what is left of it is rounding, so it is
+// measured by what is summed up. The same as `standstill`.
+fn curve_standstill(segment: CurveSegment) -> f32 {
+    let a = segment.coefficients[0].xyz * 3.0;
+    let b = segment.coefficients[1].xyz * 2.0;
+    let c = segment.coefficients[2].xyz;
+    return 1e-12 * (dot(a, a) + dot(b, b) + dot(c, c));
+}
+
 // The unit tangent at `u`, where the curve is at `point`. Where it stands still, e.g. at
 // a clamped end, it is the way it sets off, or the way it came at the end: the first
 // derivative which is not 0.
 fn curve_tangent_of(segment: CurveSegment, u: f32, point: CurvePoint) -> vec3<f32> {
-    let speed = length(point.velocity);
-    if (speed > 1e-30) {
-        return point.velocity / speed;
-    }
     let m = segment.coefficients;
+    let weight = ((m[0].w * u + m[1].w) * u + m[2].w) * u + m[3].w;
+    let derivative = point.velocity * weight;
+    let still = curve_standstill(segment);
+    if (dot(derivative, derivative) > still) {
+        return normalize(point.velocity);
+    }
     let second = m[0] * (3.0 * u) + m[1];
     let bend = (second.xyz - second.w * point.position) * select(-1.0, 1.0, u < 1.0);
     let third = m[0].xyz - m[0].w * point.position;
-    return curve_normalize_or_zero(select(third, bend, dot(bend, bend) > 1e-30));
+    return curve_normalize_or_zero(select(third, bend, dot(bend, bend) > still));
 }
 
 // The first of the two vectors a normal is stored relative to.
@@ -130,11 +142,13 @@ fn curve_pose_and_speed(segment: CurveSegment, u: f32) -> CurvePoseAndSpeed {
     let speed = length(point.velocity);
     let tangent = curve_tangent_of(segment, u, point);
     var first = curve_end_tangent(m[3], m[2]);
-    var last = curve_end_tangent(m[0] + m[1] + m[2] + m[3], m[0] * 3.0 + m[1] * 2.0 + m[2]);
-    if (dot(first, first) <= 1e-30) {
+    let end = m[0] + m[1] + m[2] + m[3];
+    var last = curve_end_tangent(end, m[0] * 3.0 + m[1] * 2.0 + m[2]);
+    let still = curve_standstill(segment);
+    if (dot(first, first) <= still * m[3].w * m[3].w) {
         first = curve_tangent(segment, 0.0);
     }
-    if (dot(last, last) <= 1e-30) {
+    if (dot(last, last) <= still * end.w * end.w) {
         last = curve_tangent(segment, 1.0);
     }
     let blended = mix(
