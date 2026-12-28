@@ -48,8 +48,8 @@ fn curve_standstill(segment: CurveSegment) -> f32 {
 }
 
 // The unit tangent at `u`, where the curve is at `point`. Where it stands still, e.g. at
-// a clamped end, it is the way it sets off, or the way it came at the end: the first
-// derivative which is not 0.
+// a clamped end, it is the way it sets off, or the way it came in the second half, as
+// rounding can leave `u` just short of the end: the first derivative which is not 0.
 fn curve_tangent_of(segment: CurveSegment, u: f32, point: CurvePoint) -> vec3<f32> {
     let m = segment.coefficients;
     let weight = ((m[0].w * u + m[1].w) * u + m[2].w) * u + m[3].w;
@@ -59,7 +59,7 @@ fn curve_tangent_of(segment: CurveSegment, u: f32, point: CurvePoint) -> vec3<f3
         return normalize(point.velocity);
     }
     let second = m[0] * (3.0 * u) + m[1];
-    let bend = (second.xyz - second.w * point.position) * select(-1.0, 1.0, u < 1.0);
+    let bend = (second.xyz - second.w * point.position) * select(-1.0, 1.0, u < 0.5);
     let third = m[0].xyz - m[0].w * point.position;
     return curve_normalize_or_zero(select(third, bend, dot(bend, bend) > still));
 }

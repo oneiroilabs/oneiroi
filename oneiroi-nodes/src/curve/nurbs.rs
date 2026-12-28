@@ -185,8 +185,9 @@ impl CurveSegment {
         let velocity = (Vec3A::from_vec4(dp_du_hom) - dp_du_hom.w * pos) / pos_hom.w;
 
         // The derivative vanishes where control points meet, as at clamped ends. The
-        // tangent is the way the curve sets off then, or the way it came at the end: the
-        // first derivative which is not 0.
+        // tangent is the way the curve sets off then, or the way it came in the second
+        // half, as rounding can leave `u` just short of the end: the first derivative
+        // which is not 0.
         let still = self.standstill();
         let tangent = if (velocity * pos_hom.w).length_squared() > still {
             velocity.normalize_or_zero()
@@ -194,7 +195,7 @@ impl CurveSegment {
             let projected = |hom: Vec4| Vec3A::from_vec4(hom) - hom.w * pos;
             let bend = projected(a * (3.0 * u) + b);
             let way = match bend.length_squared() > still {
-                true if u < 1.0 => bend,
+                true if u < 0.5 => bend,
                 true => -bend,
                 false => projected(a),
             };
@@ -976,7 +977,8 @@ mod tests {
             let curve = CubicNurbs::new(control, clamped_uniform_knots(4));
             let segment = &curve.segments()[0];
             let heads = |(from, to): (usize, usize)| (points[to] - points[from]).normalize();
-            for (u, expected) in [(0.0, heads(from)), (1.0, heads(to))] {
+            let short = 1.0 - f32::EPSILON / 2.0;
+            for (u, expected) in [(0.0, heads(from)), (short, heads(to)), (1.0, heads(to))] {
                 let found = segment.evaluate(u).2;
                 assert!(
                     found.distance(expected) < 1e-3,
