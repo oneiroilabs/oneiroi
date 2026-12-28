@@ -14,8 +14,10 @@ its own.
 
 1. Move the four control points of the span so that the first is at the origin.
 2. For the span from knot `a` to knot `b` find the *blossom* at `(a,a,a)`, `(a,a,b)`,
-   `(a,b,b)` and `(b,b,b)`. That is de Boor's algorithm with another parameter on each of
-   its three levels. The results are the Bézier points of the segment.
+   `(a,b,b)` and `(b,b,b)`: the Bézier points of the segment. A control point is the
+   blossom at three knots which follow each other, so moving one of them at a time to `a`
+   or `b` gets there with 6 blends of two points. De Boor's algorithm for each of the four
+   takes 24.
 3. Turn those into coefficients, and measure the segment there.
 4. Move it back to where it is.
 
@@ -30,7 +32,8 @@ Surfaces*](https://history.siggraph.org/?p=46393), SIGGRAPH course.
 **Ours differs** in steps 1 and 4. A curve can be far from the origin while its segments are
 small, and what all numbers of a segment share would take the precision of what differs.
 
-**Code:** `oneiroi-nodes/src/curve/nurbs.rs` (`blossom`, `local_span_segment`),
+**Code:** `oneiroi-nodes/src/curve/nurbs.rs` (`bezier_points`,
+`local_span_segment`),
 `curve/nurbs.wgsl`.
 
 ## Rotation minimizing pose
@@ -46,15 +49,22 @@ that what is swept along the curve does not twist.
 1. Mirror `r` and `t` at the plane between `x` and `x'`, with the normal `v = x' - x`.
 2. Mirror the result once more, at the plane which takes the mirrored tangent to `t'`.
 
-**Along a segment** there are 31 such steps. Every mirror is linear, so all of them together
-are one 3 by 3 matrix, which does not depend on the normal at the start. It is found for
-every segment on its own. On the CPU eight lanes each take a run of steps, and the eight
-matrices are multiplied.
+**Along a segment** there are 15 such steps. Turning with the tangent never changes the angle
+between two normals. So how one normal gets from the start of a segment to its end says it
+for all of them: the *start normal*, which is orthogonal to the tangent and to the axis of
+the world the tangent is farthest from. On the CPU eight lanes each take a run of steps as a
+3 by 3 matrix, and carry it through all of them.
 
-**Joining** the segments goes from first to last: turn the normal by the shortest rotation
-from the tangent before to the one after, make it a unit normal again, and multiply it by
-the matrix of the segment. The first normal is orthogonal to the tangent and to the axis of
-the world the tangent is farthest from.
+**Joining** the segments: at the end of a segment its normal goes to the tangent at the
+start of the next one by the shortest rotation. How far it is turned there from the start
+normal of that segment is a turn in the plane, a cosine and a sine, and each segment finds
+its own *turn* without knowing how those before it turn. Then a segment is turned by the product of
+all turns before it, and its length adds up with them. A piece of a curve which is just a
+point counts as heading along `x`.
+
+**On the GPU** a segment reads the 16 turns before it at once, not one after the other, then
+the next 16. For curves with more than 128 segments a pass joins each *segment run* of 16
+before that.
 
 **At a `u`** both normals of the segment are turned to the tangent there by the shortest
 rotation, blended by `u` and made orthogonal to the tangent. A normal `n` is orthogonal to
@@ -68,22 +78,23 @@ A derivative is a sum of three terms, and rounding leaves something of it where 
 out. So it counts as 0 if it is less than a millionth of its terms. Compared with a tiny
 number instead, a curve which ended on a repeated point headed anywhere there.
 
-**Cost:** 32 points for each segment, in parallel, and a multiplication for each while
-joining. On the GPU each segment walks over all before it instead, so joining grows with the
-square of the segments. Both the turn at a corner and the matrix are linear, so a parallel
-prefix sum ([Hillis and Steele](./detail.md#sorting-pieces-into-buckets)) over products of
-matrices would fix that, which is [open](../design/gpu-work.md#open).
+**Cost:** 16 points for each segment, in parallel, and a product of two turns for each while
+joining. On the GPU each segment goes over those before it, 16 at a time, so joining still
+grows with the square of the segments, but 16 times slower for long curves.
+
+**How many steps:** the error falls with the fourth power of them. On 4000 random segments
+99 of 100 are within 0.03 degrees with 16 steps, and within 0.003 with 31.
 
 **Source:** W. Wang, B. Jüttler, D. Zheng and Y. Liu, [*Computation of Rotation Minimizing
 Frames*](https://doi.org/10.1145/1330511.1330513), ACM Transactions on Graphics 27(1), 2008:
 the double reflection method.
 
-**Ours differs:** one matrix for each segment, and only the normals at its ends are kept. So
+**Ours differs:** one turn for each segment, and only the normals at its ends are kept. So
 the pose does not depend on how finely something is drawn. In between it is close to the one
 the steps would give, not the same.
 
-**Code:** `oneiroi-nodes/src/curve/nurbs.rs` (`Transport::along`, `join`, `pose`,
-`carried`),
+**Code:** `oneiroi-nodes/src/curve/nurbs.rs` (`Transport::along`, `turn_to`, `join`,
+`pose`, `carried`),
 `curve/nurbs.wgsl`, `curve/polyline.wgsl`, `curve/curve.wgsl`.
 
 ## Length of a curve
