@@ -131,6 +131,7 @@ The algorithms: [Keys of results](../algorithms/running.md#keys-of-results),
 | Recording with `wgpu-hal`, to leave out barriers | It takes pipelines and bind groups of our own beside wgpu's. No gain was shown which is worth that |
 | Reading back in the middle of a flush to find a length | Line and Polyline did this once per node: 13 readbacks in one edit of the palace |
 | Polyline as a NURBS curve, instead of a kernel of its own | Never faster on the GPU: 1.4 against 1.8 ms at 4096 points. 25 to 50 times slower on the CPU |
+| Joining 16 segments in an array which loops index | Joining took 4 to 7 times as long on the RX 7800 XT. The driver probably keeps such an array in memory and not in registers. Read and joined with 16 names instead |
 | Making the directions of a Polyline on the CPU, as a stage | Where its points come from the GPU it needs a readback. Running small nodes on the CPU as a whole covers the other case |
 | The material on the fixed steps which stand in | On DX12 it takes as long as the one which stays, and holds it up. Compiled up front for every type it was half of the time all materials take |
 | Comparing the pipeline cache with what is on disk | AMD's driver shuffles it on every run |

@@ -532,7 +532,7 @@ fn heads(tangent: Vec3) -> Vec3 {
 /// carried there from the tangent `from`: the cosine and the sine.
 fn turn_to(from: Vec3, normal: Vec3, next: Vec3) -> Vec2 {
     let reference = start_normal(next);
-    let carried = Vec3::from(carried(from.into(), next.into(), normal.into()));
+    let carried = Vec3::from(carried((from.into(), 1.0), next.into(), normal.into()));
     Vec2::new(carried.dot(reference), carried.dot(next.cross(reference)))
         .try_normalize()
         .unwrap_or(Vec2::X)
@@ -691,7 +691,10 @@ pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CurveSegment> {
 /// and made a unit normal of `to` again. That keeps the error of carrying
 /// it from adding up over many segments.
 fn turn(from: Vec3, to: Vec3, normal: Vec3) -> Vec3 {
-    across(to, carried(from.into(), to.into(), normal.into()).into())
+    across(
+        to,
+        carried((from.into(), 1.0), to.into(), normal.into()).into(),
+    )
 }
 
 /// What of `normal` is across `tangent`, as a unit vector.

@@ -162,22 +162,49 @@ fn nurbs_then(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x, a.z + b.z);
 }
 
+// What the segment `k` turns a normal, and its length, or nothing from `end` on.
+fn nurbs_one(k: u32, end: u32, last: u32) -> vec3<f32> {
+    let made = stage_unjoined(min(k, last));
+    return select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(made.turn, made.length), k < end);
+}
+
 // What the segments from `start` to before `end` turn a normal, and their length, for
 // at most `NURBS_RUN` of them. As many are read whether they are needed or
-// not, so that all are read at once and not one after the other.
+// not, so that all are read at once and not one after the other. Written out, as an
+// array indexed in a loop made joining 4 to 7 times slower.
 fn nurbs_few(start: u32, end: u32) -> vec3<f32> {
     let last = stage_unjoined_len() - 1u;
-    var turns: array<vec3<f32>, NURBS_RUN>;
-    for (var k = 0u; k < NURBS_RUN; k++) {
-        let made = stage_unjoined(min(start + k, last));
-        turns[k] = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(made.turn, made.length), start + k < end);
-    }
-    for (var count = NURBS_RUN / 2u; count > 0u; count >>= 1u) {
-        for (var k = 0u; k < count; k++) {
-            turns[k] = nurbs_then(turns[2u * k], turns[2u * k + 1u]);
-        }
-    }
-    return turns[0];
+    let a0 = nurbs_one(start + 0u, end, last);
+    let a1 = nurbs_one(start + 1u, end, last);
+    let a2 = nurbs_one(start + 2u, end, last);
+    let a3 = nurbs_one(start + 3u, end, last);
+    let a4 = nurbs_one(start + 4u, end, last);
+    let a5 = nurbs_one(start + 5u, end, last);
+    let a6 = nurbs_one(start + 6u, end, last);
+    let a7 = nurbs_one(start + 7u, end, last);
+    let a8 = nurbs_one(start + 8u, end, last);
+    let a9 = nurbs_one(start + 9u, end, last);
+    let a10 = nurbs_one(start + 10u, end, last);
+    let a11 = nurbs_one(start + 11u, end, last);
+    let a12 = nurbs_one(start + 12u, end, last);
+    let a13 = nurbs_one(start + 13u, end, last);
+    let a14 = nurbs_one(start + 14u, end, last);
+    let a15 = nurbs_one(start + 15u, end, last);
+    let b0 = nurbs_then(a0, a1);
+    let b1 = nurbs_then(a2, a3);
+    let b2 = nurbs_then(a4, a5);
+    let b3 = nurbs_then(a6, a7);
+    let b4 = nurbs_then(a8, a9);
+    let b5 = nurbs_then(a10, a11);
+    let b6 = nurbs_then(a12, a13);
+    let b7 = nurbs_then(a14, a15);
+    let c0 = nurbs_then(b0, b1);
+    let c1 = nurbs_then(b2, b3);
+    let c2 = nurbs_then(b4, b5);
+    let c3 = nurbs_then(b6, b7);
+    let d0 = nurbs_then(c0, c1);
+    let d1 = nurbs_then(c2, c3);
+    return nurbs_then(d0, d1);
 }
 
 // `nurbs_few` of every `NURBS_RUN` segments, for long curves, whichever curves they are
