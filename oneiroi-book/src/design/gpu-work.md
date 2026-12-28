@@ -147,6 +147,6 @@ the scales to find the longest.
 
 ## Open
 
-NURBS and Polyline carry their pose by walking over all segments before it, so
-their time on the GPU grows with the square of the points. A parallel scan would
-fix both.
+Polyline carries its pose by walking over all segments before it, so its time on the GPU
+grows with the square of the points. Its directions could be joined by
+[turns](../algorithms/curves.md#rotation-minimizing-pose) like those of NURBS, 16 at a time.

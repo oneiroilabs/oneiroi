@@ -73,3 +73,4 @@ what is made of curves: [Loft](../algorithms/curves.md#loft), [Sweep](../algorit
 | Storing the tangents at the ends of a sweep for each ring | All vector arithmetic was only about a quarter of drawing 2000 tubes (0.38 ms), and this is a small part of it. It was judged from a capture, and not built |
 | Left-handed, as is common with Direct3D | Every host we have is right-handed. Each would have to turn `z` around, and so would a game for every point it hands to a graph or reads from one |
 | A stored material in each patch | See [Materials](./materials.md#tried-or-rejected) |
+| Finding how far a segment twists as an integral, instead of stepping along it | The angle is the area its tangents enclose on a sphere, so a few points of a Gauss rule should do. With 5 to 16 of them it was exact on gentle segments, but up to more than 80° off on wild ones, where the tangent nearly turns around |

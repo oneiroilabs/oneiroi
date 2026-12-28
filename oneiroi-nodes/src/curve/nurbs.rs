@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat3A, Mat4, Quat, Vec3, Vec3A, Vec4, Vec4Swizzles};
+use glam::{Mat3, Mat3A, Mat4, Vec2, Vec3, Vec3A, Vec4, Vec4Swizzles};
 use oneiroi_core::types::{DataType, Field, FieldType, Layout, Scalar};
 
 use crate::lanes::{LANES, Lanes, Lanes3};
@@ -30,8 +30,13 @@ const GAUSS_LANES: [f32; LANES] = {
 pub const NEWTON_STEPS: u32 = 8;
 
 /// How many double reflection steps carry the pose across one segment.
-/// With the start they make 32 samples of each segment, on the GPU as well.
-pub const RMF_STEPS: u32 = 31;
+/// With the start they make 16 samples of each segment, on the GPU as well. The error
+/// falls with the fourth power of the steps: on random segments it is below 0.03
+/// degrees for 99 of 100.
+pub const RMF_STEPS: u32 = 15;
+
+/// How many segments are joined at once on the GPU, `NURBS_RUN` there.
+pub const RUN: usize = 16;
 
 /// A cubic segment of a curve, with what evaluating it needs kept next to its
 /// coefficients: the normal of the rotation minimizing pose at both ends, its
@@ -426,9 +431,15 @@ pub fn extract_segments(points: &[Vec4], knots: &[f32]) -> Vec<CurveSegment> {
         return Vec::new();
     }
 
-    let made: Vec<_> = spans(points.len(), knots)
+    let mut made: Vec<_> = spans(points.len(), knots)
         .map(|span| UnjoinedSegment::new(points, knots, span))
         .collect();
+    for index in 1..made.len() {
+        let next = made[index].start_tangent.into();
+        let segment = &mut made[index - 1];
+        let (end, normal) = (segment.end_tangent.into(), segment.end_normal.into());
+        segment.turn = turn_to(end, normal, next).to_array();
+    }
     join(&made)
 }
 
@@ -436,20 +447,24 @@ pub fn extract_segments(points: &[Vec4], knots: &[f32]) -> Vec<CurveSegment> {
 /// of its curve: its shape, its length, its tangents at both ends, and how
 /// the rotation minimizing pose turns from its start to its end.
 ///
-/// Each is made without looking at any other, so all of them can be
+/// Turning with the tangent never changes the angle between two normals, so a normal is
+/// known everywhere by how far it is turned from another one: the one which starts out as
+/// [`start_normal`] and is `end_normal` at the end.
+///
+/// Each is made without looking at how any other turns, so all of them can be
 /// made at once. The GPU makes them in a pass of their own.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
 pub struct UnjoinedSegment {
     coefficients: [[f32; 4]; 4],
+    /// Both are [`heads`].
     start_tangent: [f32; 3],
-    length: f32,
     end_tangent: [f32; 3],
-    _padding: f32,
-    /// The columns of the matrix which carries a normal at the start to
-    /// the one at the end: the double reflections of every step, one after
-    /// the other.
-    transport: [[f32; 4]; 3],
+    end_normal: [f32; 3],
+    /// How far `end_normal` is turned from the [`start_normal`] of the next segment, see
+    /// [`turn_to`]. The last segment has none.
+    turn: [f32; 2],
+    length: f32,
 }
 
 impl DataType for UnjoinedSegment {
@@ -459,20 +474,34 @@ impl DataType for UnjoinedSegment {
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("coefficients", FieldType::Mat4),
         Field::new("start_tangent", FieldType::Vec3),
-        Field::new("length", FieldType::F32),
         Field::new("end_tangent", FieldType::Vec3),
-        Field::pad(1),
-        Field::new("transport_x", FieldType::Vec3),
-        Field::pad(1),
-        Field::new("transport_y", FieldType::Vec3),
-        Field::pad(1),
-        Field::new("transport_z", FieldType::Vec3),
-        Field::pad(1),
+        Field::new("end_normal", FieldType::Vec3),
+        Field::new("turn", FieldType::Vec2),
+        Field::new("length", FieldType::F32),
+    ]);
+}
+
+/// How far [`RUN`] segments turn a normal, one after the other, and how long they are.
+/// Only the GPU adds them up like that.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
+pub struct SegmentRun {
+    turn: [f32; 2],
+    length: f32,
+}
+
+impl DataType for SegmentRun {
+    const NAME: &'static str = "segment_run";
+    const WGSL: &'static str = "SegmentRun";
+    const SCALAR: Scalar = Scalar::F32;
+    const LAYOUT: Layout = Layout::Struct(&[
+        Field::new("turn", FieldType::Vec2),
+        Field::new("length", FieldType::F32),
     ]);
 }
 
 impl UnjoinedSegment {
-    /// The span which starts at knot `span`.
+    /// The span which starts at knot `span`, without its turn to the next one.
     pub fn new(points: &[Vec4], knots: &[f32], span: usize) -> Self {
         // Everything is measured on the segment relative to its origin,
         // where differences of small numbers keep their precision, and only
@@ -482,38 +511,47 @@ impl UnjoinedSegment {
         let transport = Transport::along(&local);
         Self {
             coefficients: segment.coefficients,
-            start_tangent: transport.start_tangent,
+            start_tangent: transport.start_tangent.to_array(),
+            end_tangent: transport.end_tangent.to_array(),
+            end_normal: transport.end_normal.to_array(),
+            turn: [1.0, 0.0],
             length: local.length_until(1.0),
-            end_tangent: transport.end_tangent,
-            _padding: 0.0,
-            transport: [
-                transport.matrix.x_axis.extend(0.0).to_array(),
-                transport.matrix.y_axis.extend(0.0).to_array(),
-                transport.matrix.z_axis.extend(0.0).to_array(),
-            ],
         }
     }
+}
 
-    fn transport(&self) -> Mat3 {
-        let column = |c: [f32; 4]| Vec4::from_array(c).truncate();
-        Mat3::from_cols(
-            column(self.transport[0]),
-            column(self.transport[1]),
-            column(self.transport[2]),
-        )
+/// The tangent a normal is carried along with: `x` where the curve is just a point.
+fn heads(tangent: Vec3) -> Vec3 {
+    match tangent == Vec3::ZERO {
+        true => Vec3::X,
+        false => tangent,
     }
+}
+
+/// How far `normal` is turned from the [`start_normal`] of `next`, once it is
+/// carried there from the tangent `from`: the cosine and the sine.
+fn turn_to(from: Vec3, normal: Vec3, next: Vec3) -> Vec2 {
+    let reference = start_normal(next);
+    let carried = Vec3::from(carried(from.into(), next.into(), normal.into()));
+    Vec2::new(carried.dot(reference), carried.dot(next.cross(reference)))
+        .try_normalize()
+        .unwrap_or(Vec2::X)
+}
+
+/// `normal` turned around `tangent`, with which it makes a right angle.
+fn turned(tangent: Vec3, normal: Vec3, turn: Vec2) -> Vec3 {
+    normal * turn.x + tangent.cross(normal) * turn.y
 }
 
 /// How many steps of a segment each lane carries a normal across.
 const STEPS_PER_LANE: usize = (RMF_STEPS as usize).div_ceil(LANES);
 
-/// How a normal gets from the start of a segment to its end, and the unit
-/// tangents there.
+/// The tangents at both ends of a segment, and the normal at its end which is the
+/// [`start_normal`] at its start.
 struct Transport {
-    start_tangent: [f32; 3],
-    end_tangent: [f32; 3],
-    /// Carries a normal at the start to the one at the end.
-    matrix: Mat3A,
+    start_tangent: Vec3,
+    end_tangent: Vec3,
+    end_normal: Vec3,
 }
 
 impl Transport {
@@ -546,26 +584,29 @@ impl Transport {
             // its length, or 0 for one which leaves everything as it is.
             let v1 = next_position.minus(position);
             let c1 = v1.dot(v1);
-            let k1 = (Lanes::splat(2.0) / c1).where_above(c1, 1e-8);
+            let k1 = (Lanes::splat(2.0) / c1).where_above(c1, 1e-30);
             let v2 = next_tangent.minus(tangent.mirrored(v1, k1));
             let c2 = v2.dot(v2);
             // A step of no length does not turn anything.
             let k2 = (Lanes::splat(2.0) / c2)
                 .where_above(c2, 1e-8)
-                .where_above(c1, 1e-8);
+                .where_above(c1, 1e-30);
             columns = columns.map(|column| column.mirrored(v1, k1).mirrored(v2, k2));
             (position, tangent) = (next_position, next_tangent);
         }
 
+        let at = |lanes: Lanes3, lane: usize| Vec3::from(lanes.to_arrays().map(|axis| axis[lane]));
+        let start_tangent = heads(at(start.1, 0));
+        let end_tangent = heads(at(tangent, LANES - 1));
         let columns = columns.map(Lanes3::to_arrays);
-        let matrix = (0..LANES).fold(Mat3A::IDENTITY, |before, lane| {
+        let normal = (0..LANES).fold(Vec3A::from(start_normal(start_tangent)), |normal, lane| {
             let [x, y, z] = columns.map(|column| Vec3A::from_array(column.map(|axis| axis[lane])));
-            Mat3A::from_cols(x, y, z) * before
+            Mat3A::from_cols(x, y, z) * normal
         });
         Self {
-            start_tangent: start.1.to_arrays().map(|axis| axis[0]),
-            end_tangent: tangent.to_arrays().map(|axis| axis[LANES - 1]),
-            matrix,
+            start_tangent,
+            end_tangent,
+            end_normal: across(end_tangent, normal.into()),
         }
     }
 }
@@ -574,30 +615,26 @@ impl Transport {
 /// is up to the end of each, and the rotation minimizing pose at both of
 /// its ends. The pose starts out from `start_normal`,
 /// turns with the tangent where segments meet at a corner, and is carried
-/// across each segment by its transport.
+/// across each segment as its `end_normal` is.
 pub fn join(segments: &[UnjoinedSegment]) -> Vec<CurveSegment> {
-    let Some(first) = segments.first() else {
-        return Vec::new();
-    };
-    let mut tangent = Vec3::from_array(first.start_tangent);
-    let mut normal = start_normal(tangent);
+    // How far the normal is turned from the `start_normal` of the segment.
+    let mut turn = Vec2::X;
     let mut total = 0.0;
     segments
         .iter()
         .map(|segment| {
-            let start_tangent = Vec3::from_array(segment.start_tangent);
-            normal = turn(tangent, start_tangent, normal);
-            let start_normal = normal.to_array();
-            normal = segment.transport() * normal;
-            tangent = Vec3::from_array(segment.end_tangent);
+            let start = Vec3::from_array(segment.start_tangent);
+            let end = Vec3::from_array(segment.end_tangent);
             total += segment.length;
-            CurveSegment {
+            let joined = CurveSegment {
                 coefficients: segment.coefficients,
                 length: segment.length,
                 cumulative_length: total,
-                rmf_start_normal: start_normal,
-                rmf_end_normal: normal.to_array(),
-            }
+                rmf_start_normal: turned(start, start_normal(start), turn).to_array(),
+                rmf_end_normal: turned(end, segment.end_normal.into(), turn).to_array(),
+            };
+            turn = turn.rotate(segment.turn.into()).normalize();
+            joined
         })
         .collect()
 }
@@ -654,10 +691,15 @@ pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CurveSegment> {
 /// and made a unit normal of `to` again. That keeps the error of carrying
 /// it from adding up over many segments.
 fn turn(from: Vec3, to: Vec3, normal: Vec3) -> Vec3 {
-    let turned = Quat::from_rotation_arc(from, to) * normal;
-    (turned - to * turned.dot(to))
+    across(to, carried(from.into(), to.into(), normal.into()).into())
+}
+
+/// What of `normal` is across `tangent`, as a unit vector.
+fn across(tangent: Vec3, normal: Vec3) -> Vec3 {
+    normal
+        .reject_from_normalized(tangent)
         .try_normalize()
-        .unwrap_or_else(|| start_normal(to))
+        .unwrap_or_else(|| start_normal(tangent))
 }
 
 /// The knot spans of a curve of `points` with these knots which are no
@@ -682,9 +724,7 @@ fn span_origin(points: &[Vec4], span: usize) -> Vec3 {
 /// its origin, and that origin. Moved back by it, it is the segment.
 fn local_span_segment(points: &[Vec4], knots: &[f32], span: usize) -> (CurveSegment, Vec3) {
     let origin = span_origin(points, span);
-    let (a, b) = (knots[span], knots[span + 1]);
-    let bezier = [[a, a, a], [a, a, b], [a, b, b], [b, b, b]]
-        .map(|at| blossom(points, knots, span, at, origin));
+    let bezier = bezier_points(points, knots, span, origin);
     let bezier_basis = Mat4::from_cols(
         Vec4::new(-1.0, 3.0, -3.0, 1.0),
         Vec4::new(3.0, -6.0, 3.0, 0.0),
@@ -695,31 +735,24 @@ fn local_span_segment(points: &[Vec4], knots: &[f32], span: usize) -> (CurveSegm
     (CurveSegment::from_basis(points * bezier_basis), origin)
 }
 
-/// The blossom of the span at the three parameters `at`: de Boor's
-/// algorithm with another parameter on every level. With the ends of the
-/// span as parameters it gives the Bézier points of the segment.
-fn blossom(points: &[Vec4], knots: &[f32], span: usize, at: [f32; 3], origin: Vec3) -> Vec4 {
+/// The Bézier points of a span relative to `origin`: its blossom at `(a, a, a)`,
+/// `(a, a, b)`, `(a, b, b)` and `(b, b, b)` for the knots `a` and `b` at its ends. A
+/// control point is the blossom at the three knots after it, so each of them
+/// comes from two others by moving one parameter to `a` or `b`.
+fn bezier_points(points: &[Vec4], knots: &[f32], span: usize, origin: Vec3) -> [Vec4; 4] {
     // The points are homogeneous, so moving them scales with the weight.
-    let moved = |point: Vec4| point - (origin * point.w).extend(0.0);
-    let mut d = [
-        moved(points[span - 3]),
-        moved(points[span - 2]),
-        moved(points[span - 1]),
-        moved(points[span]),
-    ];
-    for level in 1..=3 {
-        for j in (level..=3).rev() {
-            let i = span - 3 + j;
-            let width = knots[i + 4 - level] - knots[i];
-            let alpha = if width > 0.0 {
-                (at[level - 1] - knots[i]) / width
-            } else {
-                0.0
-            };
-            d[j] = d[j - 1] + (d[j] - d[j - 1]) * alpha;
-        }
-    }
-    d[3]
+    let moved = |index: usize| points[index] - (origin * points[index].w).extend(0.0);
+    let [p0, p1, p2, p3] = [span - 3, span - 2, span - 1, span].map(moved);
+    let [k0, k1, a, b, k4, k5] = std::array::from_fn(|k| knots[span - 2 + k]);
+    // `a` is less than `b`, so nothing is divided by 0.
+    let between = |from: Vec4, to: Vec4, at: f32| from + (to - from) * at;
+    let aab = between(p1, p2, (a - k1) / (k4 - k1));
+    let abb = between(p1, p2, (b - k1) / (k4 - k1));
+    let k1aa = between(p0, p1, (a - k0) / (b - k0));
+    let bbk4 = between(p2, p3, (b - a) / (k5 - a));
+    let aaa = between(k1aa, aab, (a - k1) / (b - k1));
+    let bbb = between(abb, bbk4, (b - a) / (k4 - a));
+    [aaa, aab, abb, bbb]
 }
 
 /// Splits `t` in `0..=1` into the index of a segment and the `u` inside it.
@@ -806,6 +839,8 @@ pub struct Pose {
 
 #[cfg(test)]
 mod tests {
+    use glam::Quat;
+
     use super::*;
 
     /// One step of the double reflection method as a matrix: carries a normal
@@ -819,7 +854,7 @@ mod tests {
     ) -> Mat3 {
         let v1 = next_position - position;
         let c1 = v1.length_squared();
-        if c1 <= 1e-8 {
+        if c1 <= 1e-30 {
             return Mat3::IDENTITY;
         }
         let reflect = |v: Vec3, c: f32| {
@@ -1014,10 +1049,15 @@ mod tests {
                     .sum();
 
                 let made = UnjoinedSegment::new(&points, &knots, span);
-                assert!(made.transport().abs_diff_eq(transport, 1e-4), "span {span}");
+                let start = Vec3::from_array(made.start_tangent);
+                let expected = transport * start_normal(start);
+                assert!(
+                    Vec3::from_array(made.end_normal).distance(expected) < 1e-4,
+                    "span {span}"
+                );
                 assert!((made.length - length).abs() <= 1e-5 * length, "span {span}");
                 for (found, step) in [(made.start_tangent, 0), (made.end_tangent, RMF_STEPS)] {
-                    assert!(Vec3::from_array(found).distance(at(step).2) < 1e-5);
+                    assert!(Vec3::from_array(found).distance(heads(at(step).2)) < 1e-5);
                 }
             }
         }
