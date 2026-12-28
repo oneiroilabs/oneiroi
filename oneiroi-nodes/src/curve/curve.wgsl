@@ -82,42 +82,6 @@ fn curve_end_tangent(point: vec4<f32>, derivative: vec4<f32>) -> vec3<f32> {
     return derivative.xyz * point.w - point.xyz * derivative.w;
 }
 
-// Turns `v` by the shortest rotation which takes `from` to `to`.
-fn curve_rotate_arc(from_: vec3<f32>, to: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
-    let limit = 1.0 - 2.0 * 1.1920929e-7;
-    let d = dot(from_, to);
-    if (d > limit) {
-        return v;
-    }
-
-    var q: vec4<f32>;
-    if (d < -limit) {
-        // Half a turn around anything which is orthogonal.
-        let s = select(-1.0, 1.0, from_.z >= 0.0);
-        let a = -1.0 / (s + from_.z);
-        let b = from_.x * from_.y * a;
-        q = vec4<f32>(b, s + from_.y * from_.y * a, -from_.y, 0.0);
-    } else {
-        q = normalize(vec4<f32>(cross(from_, to), 1.0 + d));
-    }
-
-    let axis = q.xyz;
-    return v * (q.w * q.w - dot(axis, axis))
-        + axis * (dot(v, axis) * 2.0)
-        + cross(axis, v) * (q.w * 2.0);
-}
-
-// `normal` turned with the tangent, as `turn`.
-fn curve_turn(from_: vec3<f32>, to: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    let turned = curve_rotate_arc(from_, to, normal);
-    let along = turned - to * dot(turned, to);
-    let len = length(along);
-    if (len > 1e-30) {
-        return along / len;
-    }
-    return curve_reference_normal(to);
-}
-
 // Where the shortest rotation from the direction `from_`, of any length, to
 // the unit `tangent` takes `normal`, up to a multiple of `tangent`, as `carried`. `normal` is
 // orthogonal to `from_`, so all but one fraction of the rotation falls away.
@@ -128,6 +92,21 @@ fn curve_carried(from_: vec3<f32>, tangent: vec3<f32>, normal: vec3<f32>) -> vec
         return normal;
     }
     return normal - from_ * (dot(tangent, normal) / whole);
+}
+
+// What of `normal` is across `tangent`, as a unit vector, as `across`.
+fn curve_across(tangent: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let across = normal - tangent * dot(normal, tangent);
+    let len = length(across);
+    if (len > 1e-30) {
+        return across / len;
+    }
+    return curve_reference_normal(tangent);
+}
+
+// `normal` turned with the tangent, as `turn`.
+fn curve_turn(from_: vec3<f32>, to: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    return curve_across(to, curve_carried(from_, to, normal));
 }
 
 struct CurvePoseAndSpeed {
@@ -156,13 +135,7 @@ fn curve_pose_and_speed(segment: CurveSegment, u: f32) -> CurvePoseAndSpeed {
         curve_carried(last, tangent, segment.rmf_end_normal),
         u,
     );
-    var normal = blended - tangent * dot(blended, tangent);
-    let len = length(normal);
-    if (len > 1e-30) {
-        normal = normal / len;
-    } else {
-        normal = curve_reference_normal(tangent);
-    }
+    let normal = curve_across(tangent, blended);
     return CurvePoseAndSpeed(CurvePose(point.position, tangent, normal, cross(tangent, normal)), speed);
 }
 

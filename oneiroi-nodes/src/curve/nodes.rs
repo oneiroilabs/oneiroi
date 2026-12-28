@@ -15,7 +15,8 @@ use oneiroi_core::{
 };
 
 use super::nurbs::{
-    CurveSegment, Pose, UnjoinedSegment, clamped_uniform_knots, extract_segments, spans,
+    CurveSegment, Pose, RUN, SegmentRun, UnjoinedSegment, clamped_uniform_knots, extract_segments,
+    spans,
 };
 
 impl DataType for Pose {
@@ -139,10 +140,21 @@ node! {
                 // Too few points for a curve, and knots which do not fit.
                 || nurbs_example(&[3], &[&clamped_uniform_knots(3)]),
                 || nurbs_example(&[6], &[&[0.0; 4]]),
+                // Joined with runs, and without but more than one at a time.
                 || nurbs_example(&[200], &[]),
+                || nurbs_example(&[60], &[]),
                 || {
                     let line: Vec<ControlPoint> = (0..6).map(|i| ControlPoint::at(Vec3::X * i as f32)).collect();
                     vec![bytemuck::cast_slice(&line).to_vec(), Vec::new()]
+                },
+                // Stays at a point for more than a segment, and goes on another way.
+                || {
+                    let stops = [0, 1, 2, 3, 4, 4, 4, 4, 4, 5, 6, 7, 8];
+                    let points: Vec<ControlPoint> = stops
+                        .iter()
+                        .map(|&i| ControlPoint::at(Vec3::new((i % 3) as f32, i as f32, (i * i % 5) as f32)))
+                        .collect();
+                    vec![bytemuck::cast_slice(&points).to_vec(), Vec::new()]
                 },
             ],
             work: nurbs_work,
@@ -210,7 +222,11 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
     }],
 };
 
-const NURBS_WGSL: &str = concat!(include_str!("curve.wgsl"), include_str!("nurbs.wgsl"));
+const NURBS_WGSL: &str = concat!(
+    include_str!("curve.wgsl"),
+    "const NURBS_RUN: u32 = 16u;\n",
+    include_str!("nurbs.wgsl")
+);
 
 /// A curve stays between its control points as long as all of them pull.
 fn nurbs_bounds(known: &Known<'_>) -> Option<Bounds> {
@@ -221,10 +237,10 @@ fn nurbs_bounds(known: &Known<'_>) -> Option<Bounds> {
     pulls.then(|| bounds::given(known, 0))?
 }
 
-/// A segment on the device goes over all of its curve before it.
+/// A segment on the device goes over its curve before it, a run at a time.
 fn nurbs_work(inputs: &Inputs<'_>, segments: usize) -> Work {
     Work {
-        steps: segment_counts(inputs).max().unwrap_or(0) as u64,
+        steps: segment_counts(inputs).max().unwrap_or(0).div_ceil(RUN) as u64,
         ..cost::measure(inputs, segments)
     }
 }
@@ -258,7 +274,29 @@ const NURBS_STAGES: &[GpuStage] = &[
         len: |inputs| segment_counts(inputs).sum(),
         words: None,
     },
+    GpuStage {
+        name: "runs",
+        ty: SegmentRun::INFO,
+        entry: "nurbs_run",
+        len: segment_runs,
+        words: None,
+    },
 ];
+
+/// How many runs of segments are added up before joining. Without a long curve there are
+/// none: the pass for them would cost more than it saves.
+fn segment_runs(inputs: &Inputs<'_>) -> usize {
+    let (longest, all) = segment_counts(inputs).fold((0, 0), |(longest, all), count| {
+        (count.max(longest), all + count)
+    });
+    match longest > LONG_CURVE {
+        true => all.div_ceil(RUN),
+        false => 0,
+    }
+}
+
+/// The most segments a curve has whose segments are joined without runs.
+const LONG_CURVE: usize = 128;
 
 /// The knot span of every segment of every curve.
 fn span_words(inputs: &Inputs<'_>) -> Vec<u32> {
@@ -1029,6 +1067,13 @@ mod tests {
 
     use super::*;
     use crate::curve::nurbs::{CubicNurbs, clamped_uniform_knots};
+
+    #[test]
+    fn a_run_is_as_long_on_the_gpu() {
+        assert!(NURBS_WGSL.contains(&format!("const NURBS_RUN: u32 = {RUN}u;")));
+        let steps = crate::curve::nurbs::RMF_STEPS;
+        assert!(NURBS_WGSL.contains(&format!("const NURBS_STEPS: u32 = {steps}u;")));
+    }
 
     fn points() -> Vec<ControlPoint> {
         [
