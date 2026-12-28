@@ -98,6 +98,8 @@ and in what artists read.
 | Member | A value of a join or an output which is drawn on its own, as it has another type or is made of references |
 | Patch | A region of a surface with its own `u` and `v` from 0 to 1 |
 | Segment | A stretch of a curve with its own `u` from 0 to 1 |
+| Segment run | 16 segments of a curve in a row, joined into one turn and one length |
+| Turn | How far the pose is rotated around the curve on the way along a segment, or along several |
 | Surface UV | Where a point is on its patch, from 0 to 1 |
 | UV in meters | Where a point is along the surface, in meters |
 

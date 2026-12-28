@@ -58,13 +58,13 @@ the world the tangent is farthest from. On the CPU eight lanes each take a run o
 **Joining** the segments: at the end of a segment its normal goes to the tangent at the
 start of the next one by the shortest rotation. How far it is turned there from the start
 normal of that segment is a turn in the plane, a cosine and a sine, and each segment finds
-its own without knowing how those before it turn. Then a segment is turned by the product of
+its own *turn* without knowing how those before it turn. Then a segment is turned by the product of
 all turns before it, and its length adds up with them. A piece of a curve which is just a
 point counts as heading along `x`.
 
 **On the GPU** a segment reads the 16 turns before it at once, not one after the other, then
-the next 16. For curves with more than 128 segments a pass multiplies each run of 16 before
-that.
+the next 16. For curves with more than 128 segments a pass joins each *segment run* of 16
+before that.
 
 **At a `u`** both normals of the segment are turned to the tangent there by the shortest
 rotation, blended by `u` and made orthogonal to the tangent. A normal `n` is orthogonal to
