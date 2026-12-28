@@ -34,18 +34,34 @@ fn curve_point(segment: CurveSegment, u: f32) -> CurvePoint {
 }
 
 fn curve_tangent(segment: CurveSegment, u: f32) -> vec3<f32> {
-    let velocity = curve_point(segment, u).velocity;
-    let len = length(velocity);
-    if (len > 1e-30) {
-        return velocity / len;
-    }
+    return curve_tangent_of(segment, u, curve_point(segment, u));
+}
 
-    // The curve stands still here, e.g. at a clamped end. Look a bit ahead.
-    var nearby = u - 0.001;
-    if (u + 0.001 <= 1.0) {
-        nearby = u + 0.001;
+// Below which square of a derivative, times the weight there, the curve stands still. The
+// derivative is a sum which cancels out then, and what is left of it is rounding, so it is
+// measured by what is summed up. The same as `standstill`.
+fn curve_standstill(segment: CurveSegment) -> f32 {
+    let a = segment.coefficients[0].xyz * 3.0;
+    let b = segment.coefficients[1].xyz * 2.0;
+    let c = segment.coefficients[2].xyz;
+    return 1e-12 * (dot(a, a) + dot(b, b) + dot(c, c));
+}
+
+// The unit tangent at `u`, where the curve is at `point`. Where it stands still, e.g. at
+// a clamped end, it is the way it sets off, or the way it came in the second half, as
+// rounding can leave `u` just short of the end: the first derivative which is not 0.
+fn curve_tangent_of(segment: CurveSegment, u: f32, point: CurvePoint) -> vec3<f32> {
+    let m = segment.coefficients;
+    let weight = ((m[0].w * u + m[1].w) * u + m[2].w) * u + m[3].w;
+    let derivative = point.velocity * weight;
+    let still = curve_standstill(segment);
+    if (dot(derivative, derivative) > still) {
+        return normalize(point.velocity);
     }
-    return curve_normalize_or_zero(curve_point(segment, nearby).velocity);
+    let second = m[0] * (3.0 * u) + m[1];
+    let bend = (second.xyz - second.w * point.position) * select(-1.0, 1.0, u < 0.5);
+    let third = m[0].xyz - m[0].w * point.position;
+    return curve_normalize_or_zero(select(third, bend, dot(bend, bend) > still));
 }
 
 // The first of the two vectors a normal is stored relative to.
@@ -60,28 +76,10 @@ fn curve_reference_normal(tangent: vec3<f32>) -> vec3<f32> {
     return curve_normalize_or_zero(cross(axis, tangent));
 }
 
-// The unit tangents at the start and at the end, as `end_tangents`: the
-// point and the derivative at 0 are the last two columns, and at 1 the sums
-// of all of them.
+// The direction at an end, of any length, from the point and the derivative there. At 0
+// those are the last two columns, and at 1 the sums of all of them.
 fn curve_end_tangent(point: vec4<f32>, derivative: vec4<f32>) -> vec3<f32> {
     return derivative.xyz * point.w - point.xyz * derivative.w;
-}
-
-fn curve_end_tangents(segment: CurveSegment) -> array<vec3<f32>, 2> {
-    let m = segment.coefficients;
-    var start = curve_end_tangent(m[3], m[2]);
-    var end = curve_end_tangent(m[0] + m[1] + m[2] + m[3], m[0] * 3.0 + m[1] * 2.0 + m[2]);
-    if (length(start) > 1e-30) {
-        start = normalize(start);
-    } else {
-        start = curve_tangent(segment, 0.0);
-    }
-    if (length(end) > 1e-30) {
-        end = normalize(end);
-    } else {
-        end = curve_tangent(segment, 1.0);
-    }
-    return array<vec3<f32>, 2>(start, end);
 }
 
 // Turns `v` by the shortest rotation which takes `from` to `to`.
@@ -120,15 +118,44 @@ fn curve_turn(from_: vec3<f32>, to: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return curve_reference_normal(to);
 }
 
-fn curve_pose(segment: CurveSegment, u: f32) -> CurvePose {
-    let position = curve_point(segment, u).position;
-    let tangent = curve_tangent(segment, u);
+// Where the shortest rotation from the direction `from_`, of any length, to
+// the unit `tangent` takes `normal`, up to a multiple of `tangent`, as `carried`. `normal` is
+// orthogonal to `from_`, so all but one fraction of the rotation falls away.
+fn curve_carried(from_: vec3<f32>, tangent: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let whole = length(from_) + dot(from_, tangent);
+    // Half a turn: the normal is orthogonal to both, and stays.
+    if (whole <= 1e-6 * length(from_)) {
+        return normal;
+    }
+    return normal - from_ * (dot(tangent, normal) / whole);
+}
 
-    let ends = curve_end_tangents(segment);
-    let start = curve_rotate_arc(ends[0], tangent, segment.rmf_start_normal);
-    let end = curve_rotate_arc(ends[1], tangent, segment.rmf_end_normal);
-    let blended = mix(start, end, u);
+struct CurvePoseAndSpeed {
+    pose: CurvePose,
+    speed: f32,
+}
 
+// The pose at `u` and how fast the curve runs there, out of one evaluation.
+fn curve_pose_and_speed(segment: CurveSegment, u: f32) -> CurvePoseAndSpeed {
+    let m = segment.coefficients;
+    let point = curve_point(segment, u);
+    let speed = length(point.velocity);
+    let tangent = curve_tangent_of(segment, u, point);
+    var first = curve_end_tangent(m[3], m[2]);
+    let end = m[0] + m[1] + m[2] + m[3];
+    var last = curve_end_tangent(end, m[0] * 3.0 + m[1] * 2.0 + m[2]);
+    let still = curve_standstill(segment);
+    if (dot(first, first) <= still * m[3].w * m[3].w) {
+        first = curve_tangent(segment, 0.0);
+    }
+    if (dot(last, last) <= still * end.w * end.w) {
+        last = curve_tangent(segment, 1.0);
+    }
+    let blended = mix(
+        curve_carried(first, tangent, segment.rmf_start_normal),
+        curve_carried(last, tangent, segment.rmf_end_normal),
+        u,
+    );
     var normal = blended - tangent * dot(blended, tangent);
     let len = length(normal);
     if (len > 1e-30) {
@@ -136,9 +163,11 @@ fn curve_pose(segment: CurveSegment, u: f32) -> CurvePose {
     } else {
         normal = curve_reference_normal(tangent);
     }
-    let binormal = curve_normalize_or_zero(cross(tangent, normal));
+    return CurvePoseAndSpeed(CurvePose(point.position, tangent, normal, cross(tangent, normal)), speed);
+}
 
-    return CurvePose(position, tangent, normal, binormal);
+fn curve_pose(segment: CurveSegment, u: f32) -> CurvePose {
+    return curve_pose_and_speed(segment, u).pose;
 }
 
 fn curve_speed(segment: CurveSegment, u: f32) -> f32 {

@@ -5,20 +5,19 @@ fn surface_row(shape: SweptPatch, u: f32) -> SweepRow {
 }
 
 fn surface_at(shape: SweptPatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
-    let outline = curve_point(shape.profile, uv.y).position;
+    let profile = curve_point(shape.profile, uv.y);
+    let outline = profile.position;
     let pose = row.pose;
     let across = pose.normal * outline.x + pose.binormal * outline.y;
     if (shape.kind != PatchKind_Side) {
         return SurfacePoint(pose.position + across * row.scale * shape.scale.x, row.facing);
     }
-    let tangent = curve_tangent(shape.profile, uv.y).xy;
-
-    // To the right of the direction the profile runs in.
-    var flat_out = vec2<f32>(0.0);
-    let len = length(tangent);
-    if (len > 1e-30) {
-        flat_out = vec2<f32>(tangent.y, -tangent.x) / len;
+    // To the right of the direction the profile runs in, of any length.
+    var heading = profile.velocity.xy;
+    if (dot(heading, heading) <= 1e-30) {
+        heading = curve_tangent(shape.profile, uv.y).xy;
     }
+    let flat_out = vec2<f32>(heading.y, -heading.x);
     let outwards = pose.normal * flat_out.x + pose.binormal * flat_out.y;
     let offset = across * row.scale;
     let along = mix(

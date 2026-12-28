@@ -232,6 +232,25 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) 
     (largest, left_out)
 }
 
+/// How far apart two ways to add up `a - 2 b + c` of three points can be: a few times the
+/// distance from a coordinate between 2 and 4 to the next number.
+const ROUNDING: f32 = 1e-6;
+
+/// The most pixels a unit is anywhere on a piece, as `lod_scale`.
+fn closest<S: Surface>(args: &LodArgs, patch: &S, sub: u32) -> f32 {
+    let rows = Mat4::from_cols_array_2d(&args.view_projection).transpose();
+    let cut =
+        |at: u32, place: u32, cuts: u32| (place as f32 + at as f32 * 0.25) / (1u32 << cuts) as f32;
+    let depth = (0..25)
+        .map(|k| {
+            let u = cut(k % 5, sub & 0xff, (sub >> 16) & 0xf);
+            let v = cut(k / 5, (sub >> 8) & 0xff, (sub >> 20) & 0xf);
+            rows.w_axis.dot(patch.point(u, v).0.extend(1.0))
+        })
+        .fold(f32::INFINITY, f32::min);
+    rows.y_axis.truncate().length() * 0.5 * args.viewport[1] / depth.max(1e-4)
+}
+
 /// Whether all points a piece is looked at are beyond the same side of what
 /// the camera sees, as `lod_beyond` finds out, worked out here. `None`
 /// where a point is so close to a side that rounding decides.
@@ -492,10 +511,16 @@ fn compare<S: Surface>(
         }
         let got = &found[record * LOD_RECORD_WORDS as usize..][..LOD_RECORD_WORDS as usize];
         let what = format!("`{}` from {eye}, record {record}", S::NAME);
+        // Both round the points in their own way, and a straight line bends by that
+        // much. Next to the camera and behind it that is many pixels, so the square of
+        // the steps, which grows with the bend, may differ by what rounding is worth.
+        let rounding =
+            2.5 * ROUNDING * closest(&args, &patches[got[0] as usize], got[1]) / args.error;
         for (k, (&got, &want)) in got[2..8].iter().zip(&want[..6]).enumerate() {
             let (got, want) = (f32::from_bits(got), f32::from_bits(want));
             assert!(
-                (got - want).abs() <= 1e-4 * want.abs().max(1.0),
+                (got - want).abs() <= 1e-4 * want.abs().max(1.0)
+                    || (got * got - want * want).abs() <= rounding,
                 "{what}: steps {k} are {got}, looked at one point after the other {want}"
             );
         }

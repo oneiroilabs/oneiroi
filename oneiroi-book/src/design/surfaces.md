@@ -44,6 +44,10 @@ what is made of curves: [Loft](../algorithms/curves.md#loft), [Sweep](../algorit
 - **Tangents at its ends are not stored.** They follow from the coefficients
   with a few additions. Evaluating the curve three times for them was the cost:
   without that, a frame took 60 instead of 109 ns on a cloud machine.
+- **A pose takes one evaluation and no quaternions,** see
+  [At a `u`](../algorithms/curves.md#rotation-minimizing-pose). It is most of what a vertex
+  of a tube computes: 561 instead of 1114 vector instructions, counted with Mesa's compiler
+  for a Radeon.
 - **`Pose` has no padding.** It takes 48 instead of 64 bytes, because
   the store is read word by word.
 

@@ -172,29 +172,43 @@ impl CurveSegment {
     fn evaluate_wide(&self, u: f32) -> (Vec3A, Vec3A, Vec3A) {
         let [a, b, c, d] = self.coefficients.map(Vec4::from_array);
 
-        let at = |u: f32| {
-            let us = Vec4::splat(u);
-            let pos_hom = fused(fused(fused(a, us, b), us, c), us, d);
-            let pos = Vec3A::from_vec4(pos_hom) / pos_hom.w;
+        let us = Vec4::splat(u);
+        let pos_hom = fused(fused(fused(a, us, b), us, c), us, d);
+        let pos = Vec3A::from_vec4(pos_hom) / pos_hom.w;
 
-            let dp_du_hom = fused(fused(a, Vec4::splat(u * 3.0), b * 2.0), us, c);
-            let velocity = (Vec3A::from_vec4(dp_du_hom) - dp_du_hom.w * pos) / pos_hom.w;
-            (pos, velocity)
+        let dp_du_hom = fused(fused(a, Vec4::splat(u * 3.0), b * 2.0), us, c);
+        let velocity = (Vec3A::from_vec4(dp_du_hom) - dp_du_hom.w * pos) / pos_hom.w;
+
+        // The derivative vanishes where control points meet, as at clamped ends. The
+        // tangent is the way the curve sets off then, or the way it came in the second
+        // half, as rounding can leave `u` just short of the end: the first derivative
+        // which is not 0.
+        let still = self.standstill();
+        let tangent = if (velocity * pos_hom.w).length_squared() > still {
+            velocity.normalize_or_zero()
+        } else {
+            let projected = |hom: Vec4| Vec3A::from_vec4(hom) - hom.w * pos;
+            let bend = projected(a * (3.0 * u) + b);
+            let way = match bend.length_squared() > still {
+                true if u < 0.5 => bend,
+                true => -bend,
+                false => projected(a),
+            };
+            way.normalize_or_zero()
         };
 
-        let (pos, velocity) = at(u);
-
-        // The derivative vanishes where control points meet, as at clamped ends.
-        let tangent = velocity.try_normalize().unwrap_or_else(|| {
-            let u_eps = if u + 0.001 <= 1.0 {
-                u + 0.001
-            } else {
-                u - 0.001
-            };
-            at(u_eps).1.normalize_or_zero()
-        });
-
         (pos, velocity, tangent)
+    }
+
+    /// Below which square of a derivative, times the weight there, the curve stands
+    /// still. The derivative is a sum which cancels out then, and what is left of it is
+    /// rounding, so it is measured by what is summed up.
+    #[inline(always)]
+    fn standstill(&self) -> f32 {
+        let [a, b, c, _] = self
+            .coefficients
+            .map(|column| Vec3A::from_vec4(Vec4::from_array(column)));
+        1e-12 * (a * a * 9.0 + b * b * 4.0 + c * c).element_sum()
     }
 
     /// The four homogeneous control points of the segment as a cubic
@@ -216,14 +230,33 @@ impl CurveSegment {
 
     #[inline(always)]
     fn end_tangents_wide(&self) -> (Vec3A, Vec3A) {
+        let [start, end] = self.end_directions();
+        (start.0 / start.1, end.0 / end.1)
+    }
+
+    /// The directions of the curve at the start and at the end, and how long they are.
+    #[inline(always)]
+    fn end_directions(&self) -> [(Vec3A, f32); 2] {
         let [a, b, c, d] = self.coefficients.map(Vec4::from_array);
         // The derivative of the projected point, up to a positive factor.
+        let still = self.standstill();
         let at = |point: Vec4, derivative: Vec4, u: f32| {
-            (Vec3A::from_vec4(derivative) * point.w - Vec3A::from_vec4(point) * derivative.w)
-                .try_normalize()
-                .unwrap_or_else(|| self.evaluate_wide(u).2)
+            let direction =
+                Vec3A::from_vec4(derivative) * point.w - Vec3A::from_vec4(point) * derivative.w;
+            let squared = direction.length_squared();
+            match squared > still * point.w * point.w {
+                true => (direction, squared.sqrt()),
+                false => self.standing_direction(u),
+            }
         };
-        (at(d, c, 0.0), at(a + b + c + d, a * 3.0 + b * 2.0 + c, 1.0))
+        [at(d, c, 0.0), at(a + b + c + d, a * 3.0 + b * 2.0 + c, 1.0)]
+    }
+
+    /// [`end_directions`](Self::end_directions) where the curve stands still. A point
+    /// heads nowhere, and that is 1 long.
+    #[cold]
+    fn standing_direction(&self, u: f32) -> (Vec3A, f32) {
+        (self.evaluate_wide(u).2, 1.0)
     }
 
     /// The length of the segment between `0` and `u`.
@@ -249,9 +282,9 @@ impl CurveSegment {
         (integral * 0.5 * u, speeds[LANES - 1])
     }
 
-    /// Position and velocity at eight `u` at once.
+    /// Position, velocity and weight at eight `u` at once.
     #[inline(always)]
-    fn evaluate_lanes(&self, u: Lanes) -> (Lanes3, Lanes3) {
+    fn evaluate_lanes(&self, u: Lanes) -> (Lanes3, Lanes3, Lanes) {
         let [a, b, c, d] = self.coefficients;
         // One component of the homogeneous point and of its derivative.
         let point = |i: usize| {
@@ -261,29 +294,31 @@ impl CurveSegment {
         let derivative = |i: usize| {
             (Lanes::splat(3.0 * a[i]) * u + Lanes::splat(2.0 * b[i])) * u + Lanes::splat(c[i])
         };
-        let per_weight = Lanes::splat(1.0) / point(3);
+        let weight = point(3);
+        let per_weight = Lanes::splat(1.0) / weight;
         let position = Lanes3([0, 1, 2].map(point)).scaled(per_weight);
         let velocity = Lanes3([0, 1, 2].map(derivative))
             .minus(position.scaled(derivative(3)))
             .scaled(per_weight);
-        (position, velocity)
+        (position, velocity, weight)
     }
 
     /// Position and unit tangent at eight `u` at once.
     #[inline(always)]
     fn positions_and_tangents(&self, u: [f32; LANES]) -> (Lanes3, Lanes3) {
-        let (positions, velocities) = self.evaluate_lanes(Lanes::from_array(u));
-        let per_speed = Lanes::splat(1.0) / velocities.length();
-        let tangents = velocities.scaled(per_speed);
-        let stands_still = |per_speed: &f32| !(per_speed.is_finite() && *per_speed > 0.0);
-        let per_speed = per_speed.to_array();
-        if !per_speed.iter().any(stands_still) {
+        let (positions, velocities, weights) = self.evaluate_lanes(Lanes::from_array(u));
+        let derivatives = velocities.scaled(weights);
+        let moves = derivatives.dot(derivatives).to_array();
+        let still = self.standstill();
+        let tangents = velocities.scaled(Lanes::splat(1.0) / velocities.length());
+        let stands_still = |moves: &f32| !(*moves > still);
+        if !moves.iter().any(stands_still) {
             return (positions, tangents);
         }
-        // There the tangent is the one close by, see `evaluate`.
+        // There the tangent is another derivative, see `evaluate`.
         let mut arrays = tangents.to_arrays();
         for lane in 0..LANES {
-            if stands_still(&per_speed[lane]) {
+            if stands_still(&moves[lane]) {
                 let tangent = self.evaluate(u[lane]).2.to_array();
                 for axis in 0..3 {
                     arrays[axis][lane] = tangent[axis];
@@ -332,15 +367,15 @@ impl CurveSegment {
     pub fn pose_and_velocity(&self, u: f32) -> (Pose, Vec3) {
         let (position, velocity, tangent) = self.evaluate_wide(u);
 
-        let (start_tangent, end_tangent) = self.end_tangents_wide();
-        let start = rotate_arc(start_tangent, tangent, self.rmf_start_normal.into());
-        let end = rotate_arc(end_tangent, tangent, self.rmf_end_normal.into());
+        let [from_start, from_end] = self.end_directions();
+        let start = carried(from_start, tangent, self.rmf_start_normal.into());
+        let end = carried(from_end, tangent, self.rmf_end_normal.into());
         let blended = start.lerp(end, u);
 
         let normal = (blended - tangent * blended.dot(tangent))
             .try_normalize()
             .unwrap_or_else(|| start_normal(tangent.into()).into());
-        let binormal = tangent.cross(normal).normalize_or_zero();
+        let binormal = tangent.cross(normal);
 
         let pose = Pose {
             position: position.into(),
@@ -352,19 +387,17 @@ impl CurveSegment {
     }
 }
 
-/// `v` turned by the shortest rotation which takes `from` to `to`, both of
-/// length 1, or `v` itself where one of them is 0. Without the quaternion of [`Quat::from_rotation_arc`], unless
-/// they head in nearly opposite directions, where dividing by `1 + cos` is
-/// not precise.
+/// Where the shortest rotation from the direction `from`, which is `long`, to the unit
+/// `tangent` takes `normal`, up to a multiple of `tangent`. `normal` is orthogonal to
+/// `from`, so all but one fraction of the rotation falls away.
 #[inline(always)]
-fn rotate_arc(from: Vec3A, to: Vec3A, v: Vec3A) -> Vec3A {
-    let cos = from.dot(to);
-    if cos < -0.9 {
-        return Quat::from_rotation_arc(from.into(), to.into()) * v;
+fn carried((from, long): (Vec3A, f32), tangent: Vec3A, normal: Vec3A) -> Vec3A {
+    let whole = long + from.dot(tangent);
+    // Half a turn: the normal is orthogonal to both, and stays.
+    if whole <= 1e-6 * long {
+        return normal;
     }
-    let axis = from.cross(to);
-    let turned = axis.cross(v);
-    v + turned + axis.cross(turned) / (1.0 + cos)
+    normal - from * (tangent.dot(normal) / whole)
 }
 
 /// `a * b + c`, fused where the CPU has an instruction for it. Without one
@@ -881,27 +914,72 @@ mod tests {
         }
     }
 
-    /// At any angle, also on either side of where the quaternion takes over.
+    /// Where control points meet at an end, the curve sets off to the next one which is
+    /// somewhere else, and comes from the last one which was.
     #[test]
-    fn an_arc_turns_about_the_axis_across_it() {
-        let v = Vec3::new(0.2, 0.7, -1.1);
-        for from in [Vec3::X, Vec3::NEG_Z, Vec3::new(0.3, -0.8, 0.5).normalize()] {
-            let axis = from.any_orthonormal_vector();
-            for degrees in [0.0f32, 0.01, 30.0, 90.0, 150.0, 154.0, 155.0, 175.0] {
-                let turn = Quat::from_axis_angle(axis, degrees.to_radians());
-                let found = rotate_arc(from.into(), (turn * from).into(), v.into());
+    fn a_curve_which_stands_still_heads_to_its_next_point() {
+        let points = [
+            Vec3::new(0.3, -1.0, 2.0),
+            Vec3::new(1.0, 0.57, -0.23),
+            Vec3::new(-0.7, 2.0, 1.1),
+        ];
+        // Which of the points the four control points are at.
+        for (at, from, to) in [
+            ([0, 0, 1, 2], (0, 1), (1, 2)),
+            ([0, 1, 2, 2], (0, 1), (1, 2)),
+            ([0, 0, 0, 1], (0, 1), (0, 1)),
+            ([0, 1, 1, 1], (0, 1), (0, 1)),
+        ] {
+            let mut weight = 0.7;
+            let control = at.map(|at| {
+                weight *= 1.3;
+                (points[at] * weight).extend(weight)
+            });
+            let control = control.to_vec();
+            let curve = CubicNurbs::new(control, clamped_uniform_knots(4));
+            let segment = &curve.segments()[0];
+            let heads = |(from, to): (usize, usize)| (points[to] - points[from]).normalize();
+            let short = 1.0 - f32::EPSILON / 2.0;
+            for (u, expected) in [(0.0, heads(from)), (short, heads(to)), (1.0, heads(to))] {
+                let found = segment.evaluate(u).2;
                 assert!(
-                    Vec3::from(found).distance(turn * v) < 1e-5,
-                    "{from} by {degrees} degrees: {found} != {}",
-                    turn * v
+                    found.distance(expected) < 1e-3,
+                    "{at:?} at {u}: {found} != {expected}"
                 );
             }
-            // Half a turn can go about any axis across.
-            let opposite = rotate_arc(from.into(), (-from).into(), from.into());
-            assert!(Vec3::from(opposite).distance(-from) < 1e-5);
+        }
+    }
+
+    /// At any angle, from a direction of any length: the same as turning by the
+    /// quaternion, once what is along the tangent is taken out.
+    #[test]
+    fn a_normal_is_carried_by_the_shortest_rotation() {
+        for from in [Vec3::X, Vec3::NEG_Z, Vec3::new(0.3, -0.8, 0.5).normalize()] {
+            let (across, axis) = from.any_orthonormal_pair();
+            let normal = (across * 0.8 + axis * 0.6).normalize();
+            for degrees in [0.0f32, 0.01, 30.0, 90.0, 150.0, 175.0] {
+                let turn = Quat::from_axis_angle(axis, degrees.to_radians());
+                let tangent = turn * from;
+                for long in [1e-3, 1.0, 1e3] {
+                    let found =
+                        carried(((from * long).into(), long), tangent.into(), normal.into());
+                    let found = Vec3::from(found).reject_from_normalized(tangent);
+                    assert!(
+                        found.distance(turn * normal) < 1e-4,
+                        "{from} by {degrees} degrees: {found} != {}",
+                        turn * normal
+                    );
+                }
+            }
+            // Half a turn can go about any axis across, also about the normal.
+            assert_eq!(
+                carried((from.into(), 1.0), (-from).into(), normal.into()),
+                normal.into()
+            );
         }
         // A curve which stands still heads nowhere, and turns nothing.
-        assert_eq!(rotate_arc(Vec3A::ZERO, Vec3A::ZERO, v.into()), v.into());
+        let normal = Vec3A::new(0.2, 0.7, -1.1);
+        assert_eq!(carried((Vec3A::ZERO, 1.0), Vec3A::ZERO, normal), normal);
     }
 
     /// Segments of curves which are weighted, tiny, a point or stand still at
