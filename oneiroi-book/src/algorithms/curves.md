@@ -57,7 +57,13 @@ the matrix of the segment. The first normal is orthogonal to the tangent and to 
 the world the tangent is farthest from.
 
 **At a `u`** both normals of the segment are turned to the tangent there by the shortest
-rotation, blended by `u` and made orthogonal to the tangent.
+rotation, blended by `u` and made orthogonal to the tangent. A normal `n` is orthogonal to
+the tangent `e` at its end, which leaves one fraction of that rotation: `n` becomes
+`n - e (t · n) / (|e| + e · t)`, up to a multiple of the tangent `t` at `u`, which is taken
+out anyway. `e` can have any length, so it needs no division.
+
+**Where a curve stands still,** as at an end where control points repeat, its tangent is its
+first derivative which is not 0. At the end of a segment the second one counts backwards.
 
 **Cost:** 32 points for each segment, in parallel, and a multiplication for each while
 joining. On the GPU each segment walks over all before it instead, so joining grows with the
@@ -73,7 +79,8 @@ the double reflection method.
 the pose does not depend on how finely something is drawn. In between it is close to the one
 the steps would give, not the same.
 
-**Code:** `oneiroi-nodes/src/curve/nurbs.rs` (`Transport::along`, `join`, `pose`),
+**Code:** `oneiroi-nodes/src/curve/nurbs.rs` (`Transport::along`, `join`, `pose`,
+`carried`),
 `curve/nurbs.wgsl`, `curve/polyline.wgsl`, `curve/curve.wgsl`.
 
 ## Length of a curve
